@@ -15,7 +15,7 @@ ZIP=/mnt/c/Users/yuyub/pwtest/localchat-full.zip
 rm -rf pkg && mkdir pkg
 cp function_app.py requirements.txt host.json pkg/
 cp ../server.py pkg/
-cp ../*.html ../mobile.css ../mobile.js pkg/
+cp ../*.html ../mobile.css ../mobile.js ../relmap.js pkg/
 
 python3 - "$ZIP" <<'PY'
 import sys, zipfile, os

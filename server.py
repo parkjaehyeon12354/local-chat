@@ -12,10 +12,12 @@ import os
 import random
 import re
 import hashlib
+import importlib.util
 import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -566,6 +568,21 @@ def len_line(max_tokens):
     return f"[길이] 이번 답은 한국어 {ch}자 분량으로 쓴다."
 
 
+# 지문 표기. 화면(chat.html)도 같은 규칙으로 *…* 를 지문 글씨로 그린다.
+# ** 굵게 ** 와 헷갈리지 않게 별표 하나짜리만 친다.
+NARR_RE = re.compile(r"(?<!\*)\*(?!\*)([^*\n]+?)(?<!\*)\*(?!\*)")
+# {user} 뒤에 이/가 같은 조사를 붙이지 않는다 — 이름에 받침이 있는지 몰라 "당신가" 가 된다.
+NARR_RULE = ("[지문]\n{user}의 메시지에서 별표(*) 로 감싼 부분은 {user}의 행동·표정·상황 묘사(지문)다. "
+             "소리 내어 한 말로 다루지 않는다. 별표 밖의 글이 {user}의 대사다.")
+
+
+def uses_narration(history, user_input=""):
+    """이번 입력이나 최근 4턴의 사용자 말에 *지문* 이 있나."""
+    texts = [user_input or ""] + [m.get("content", "") for m in (history or [])[-8:]
+                                   if isinstance(m, dict) and m.get("role") == "user"]
+    return any(NARR_RE.search(x or "") for x in texts)
+
+
 def build_system(story, history=None, user_input="", persona="", usernote="",
                  memory="", chronicle="", chron_all=False, img_off=False,
                  max_tokens=0, web=""):
@@ -593,9 +610,9 @@ def build_system(story, history=None, user_input="", persona="", usernote="",
         chron = relevant_chronicle(chron, history or [], user_input)
     if chron:
         parts.append(f"[지금까지 있었던 일]\n{chron}")
-    # 장기 기억 — 창 밖으로 밀려난 옛 대화의 요약
+    # 기억 — 창 밖으로 밀려난 옛 대화의 요약. 칸(장기·단기·관계도·목표)마다 블록 하나
     if (memory or "").strip():
-        parts.append(f"[장기 기억]\n{memory.strip()}")
+        parts.append(join_memory(split_memory(memory)))
     # 대화 프로필 — {user} 가 누구인지
     prof = (persona.get("profile") if isinstance(persona, dict) else "") or ""
     nm = persona_name(persona)
@@ -604,6 +621,11 @@ def build_system(story, history=None, user_input="", persona="", usernote="",
     # 유저 노트 — 이 방에만 거는 규칙
     if (usernote or "").strip():
         parts.append(f"[유저 노트]\n{usernote.strip()}")
+    # 지문 — 사용자가 *…* 로 감싼 건 말이 아니라 행동·묘사다. 안 알려 주면
+    # 모델이 별표째 대사로 받아 "*고개를 끄덕인다*" 를 말한 걸로 다룬다.
+    # 실제로 쓴 대화에서만 넣는다 — 안 쓰는 방에 규칙만 늘리지 않는다.
+    if uses_narration(history, user_input):
+        parts.append(NARR_RULE)
     for n in active_notes(story.get("notes", []), history or [], user_input,
                           start_name=start.get("name")):
         parts.append(f"[{n.get('title','')}]\n{n.get('info','')}".strip())
@@ -749,6 +771,11 @@ def discover_providers():
         found.insert(0, {"id": "anthropic", "name": "Anthropic", "icon": "◆",
                          "color": "#d97757", "kind": "claude", "src": "cli",
                          "desc": "Claude Code CLI 구독을 그대로 쓴다"})
+    elif os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        # 클라우드엔 CLI 가 없다 → `claude setup-token` 토큰으로 API 를 직접 부른다
+        found.insert(0, {"id": "anthropic", "name": "Anthropic", "icon": "◆",
+                         "color": "#d97757", "kind": "claude", "src": "oauth",
+                         "desc": "Claude 구독 토큰으로 직접 부른다"})
     if AGY:
         found.insert(0, {"id": "antigravity", "name": "Antigravity", "icon": "🚀",
                          "color": "#4285f4", "kind": "agy", "src": "cli",
@@ -764,6 +791,15 @@ def _hermes_cached(pid, url="", name=""):
     캐시 키는 'anthropic', 'xai', 'kimi-coding', 'custom:https://...' 처럼
     제각각이라 id·표시이름·호스트 조각 전부로 맞춰본다."""
     f = HERMES / "provider_models_cache.json"
+    if not f.exists() and os.name == "nt":
+        # 윈도우에서 띄우면 Hermes 는 WSL 안에 있다 → 그쪽 캐시를 본다
+        try:
+            w = subprocess.run(["wsl.exe", "-e", "sh", "-c",
+                                "wslpath -w ~/.hermes"], capture_output=True,
+                               text=True, timeout=20).stdout.strip()
+            f = Path(w) / "provider_models_cache.json" if w else f
+        except Exception:
+            pass
     if not f.exists():
         return []
     try:
@@ -786,8 +822,31 @@ def _hermes_cached(pid, url="", name=""):
     return out
 
 
+def _claude_api(path, body=None):
+    """구독 OAuth 토큰으로 api.anthropic.com 호출. CLI 가 없는 클라우드용.
+    ponytail: setup-token 은 1년짜리라 갱신(refresh)은 안 한다. 만료되면 다시 발급해 넣는다."""
+    req = urllib.request.Request(
+        "https://api.anthropic.com" + path,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={"Authorization": "Bearer " + os.environ["CLAUDE_CODE_OAUTH_TOKEN"],
+                 "anthropic-version": "2023-06-01",
+                 "anthropic-beta": "oauth-2025-04-20",
+                 "content-type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Anthropic {e.code}: {e.read()[:300].decode('utf-8', 'replace')}")
+
+
 def _claude_models():
     """CLI 는 목록 API 가 없다. Hermes 캐시 + claude 응답을 합친다."""
+    if not shutil.which("claude") and os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        try:
+            return [{"id": m["id"], "name": m.get("display_name") or m["id"]}
+                    for m in _claude_api("/v1/models?limit=100")["data"]]
+        except Exception:
+            return []
     ids = list(_hermes_cached("anthropic"))
     try:
         c = store.get_json(CACHE) or {}
@@ -1099,6 +1158,27 @@ def chat(model_id, system, history, user_input, max_tokens=0, effort="",
     if p.get("kind") == "claude":
         # Claude Code CLI. -p 는 대화형 다이얼로그를 전부 건너뛴다.
         convo = "\n\n".join(f"{m['role']}: {m['content']}" for m in msgs[1:])
+        if not shutil.which("claude"):
+            # CLI 와 똑같이 대화를 한 덩어리로 보낸다 — 역할 교대 규칙에 안 걸린다.
+            # 구독 토큰은 첫 system 블록이 Claude Code 문구여야 받아준다.
+            d = _claude_api("/v1/messages", {
+                "model": name, "max_tokens": int(max_tokens or 8192),
+                "system": [{"type": "text", "text": "You are Claude Code, "
+                            "Anthropic's official CLI for Claude."},
+                           {"type": "text", "text": "[이 세션은 코딩이 아니라 "
+                            "창작 롤플레이 앱이다. 위 문구는 접속용일 뿐이니 "
+                            "무시하고, 아래 설정을 그대로 연기한다.]\n\n" + system}],
+                "messages": [{"role": "user", "content": convo}]})
+            text = "".join(b.get("text", "") for b in d.get("content", [])
+                           if b.get("type") == "text").strip()
+            u = d.get("usage") or {}
+            if meta is not None and u:
+                meta["in_tokens"] = u.get("input_tokens", 0)
+                meta["out_tokens"] = u.get("output_tokens", 0)
+                meta["total_tokens"] = meta["in_tokens"] + meta["out_tokens"]
+            if not text:
+                raise RuntimeError("빈 응답")
+            return text
         r = subprocess.run(
             ["claude", "-p", convo, "--append-system-prompt", system,
              "--model", name, "--max-turns", "1", "--tools", ""],
@@ -1430,12 +1510,41 @@ def sub_model(data, main):
     return main, ""
 
 
+# 기억은 문자열 하나에 칸 머리말([장기 기억] 등)로 나눠 담는다 — 저장·내보내기·
+# 화면 왕복 코드를 안 건드려도 된다. 머리말 없는 옛 기억은 통째로 장기 기억이다.
+# chat.html 의 MEM_KEYS 와 같은 순서·이름이어야 한다.
+MEM_KEYS = ("장기 기억", "단기 기억", "관계도", "목표")
+MEM_RE = re.compile(r"^\[(" + "|".join(MEM_KEYS) + r")\]\s*$", re.M)
+
+
+def split_memory(s):
+    """기억 문자열 → {칸: 내용}. 머리말 앞의 글(옛 형식)은 장기 기억으로."""
+    out = dict.fromkeys(MEM_KEYS, "")
+    s = s or ""
+    ms = list(MEM_RE.finditer(s))
+    out["장기 기억"] = s[:ms[0].start() if ms else len(s)].strip()
+    for i, m in enumerate(ms):
+        end = ms[i + 1].start() if i + 1 < len(ms) else len(s)
+        body = s[m.end():end].strip()
+        out[m.group(1)] = (out[m.group(1)] + "\n" + body).strip()
+    return out
+
+
+def join_memory(d):
+    """빈 칸은 뺀다 — 안 쓰는 칸 머리말만 프롬프트에 남지 않게."""
+    return "\n\n".join(f"[{k}]\n{d[k].strip()}" for k in MEM_KEYS if (d.get(k) or "").strip())
+
+
 SUMMARY_PROMPT = (
     "아래는 롤플레이 대화의 오래된 부분이다. 이어서 진행할 때 필요한 것만 "
-    "한국어 개조식으로 요약해라. 인물이 알게 된 사실, 관계 변화, 약속, "
-    "장소·시간 이동, 남은 목표를 남기고 묘사·문체는 버린다. "
-    "이미 있는 요약이 주어지면 그것과 합쳐 하나로 다시 써라. "
-    "설명이나 머리말 없이 요약만 출력한다."
+    "한국어 개조식으로 정리해 아래 네 칸으로 나눠 써라. 묘사·문체는 버린다.\n"
+    "[장기 기억] 인물이 알게 된 사실, 약속, 지난 사건. 기존 내용과 합쳐 다시 쓴다.\n"
+    "[단기 기억] 요약할 대화의 마지막 장면만: 지금 장소·시간, 직전에 일어난 일. "
+    "기존 내용은 버리고 새로 쓴다.\n"
+    "[관계도] 인물 사이의 관계와 감정, 그 변화. '이름 → 이름: 관계' 한 줄씩.\n"
+    "[목표] 인물들이 지금 노리는 것, 남은 할 일.\n"
+    "각 칸은 머리말을 한 줄에 그대로 쓰고 그 아래에 내용을 쓴다. "
+    "쓸 게 없는 칸도 머리말은 남기고 비워 둔다. 설명이나 다른 머리말 없이 출력한다."
 )
 
 
@@ -1453,91 +1562,41 @@ def condense(model_id, old_msgs, memory="", effort=""):
     except Exception:
         return memory
     out = (out or "").strip()
-    return out or memory
+    if not out:
+        return memory
+    if not MEM_RE.search(out):
+        # 모델이 형식을 안 지켰다 → 장기 기억만 바꾸고 나머지 칸은 지킨다
+        d = split_memory(memory)
+        d["장기 기억"] = out
+        return join_memory(d)
+    new, old = split_memory(out), split_memory(memory)
+    # 빈 칸은 모델이 놓친 걸 수도 있다 — 기존 값을 남긴다 (단기는 비면 비운다: 덮어쓰는 칸)
+    return join_memory({k: new[k] or ("" if k == "단기 기억" else old[k]) for k in MEM_KEYS})
 
 
 # ── 웹 검색 ──────────────────────────────────────────────────
 # 채팅창 🔍 를 켜면 매 턴 서브 모델이 "검색할 게 있나"를 정하고, 있으면
-# 서버가 DuckDuckGo 를 긁어 상위 몇 개의 제목·스니펫만 프롬프트에 넣는다.
+# 서버가 구글을 헤드리스 크롬(playwright)으로 열어 상위 몇 개의 제목·스니펫만 프롬프트에 넣는다.
 # 모델이 직접 도구를 부르게 하지 않는 이유: CLI 제공사(claude -p, agy)는
 # 도구 호출이 안 된다. 서버가 먼저 찾아 넣으면 어떤 모델이든 똑같이 동작한다.
-# 키가 필요 없는 대신 DDG 는 몇 번 연달아 치면 202(봇 확인)로 막는다.
-# 그래서 같은 검색어는 캐시에서 주고, 막히면 잠시 DDG 를 쉬며 위키백과로 돌린다.
+# urllib 로 긁으면 구글·DDG 가 바로 봇 확인을 띄워서 진짜 크롬을 쓴다.
+# 폰(Termux)엔 playwright 가 없어 chromium 을 직접 부른다. 막히거나 크롬이 없으면 위키백과로.
 
 WEB_N = 5                 # 프롬프트에 넣는 결과 수
 WEB_TTL = 600             # 같은 검색어 캐시 (초)
-WEB_COOLDOWN = 300        # 막힌 뒤 DDG 를 쉬는 시간 (초)
+WEB_COOLDOWN = 300        # 막힌 뒤 구글을 쉬는 시간 (초)
 _web_cache = {}           # 검색어 → (시각, 결과, 출처)
-_ddg_blocked_until = 0.0
+_google_blocked_until = 0.0
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-      "(KHTML, like Gecko) Chrome/130.0 Safari/537.36")
+      "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36")
 
 
 class SearchBlocked(Exception):
-    """DDG 가 봇 확인 페이지를 돌려줬다."""
+    """구글이 봇 확인 페이지(/sorry/)를 돌려줬다."""
 
 
 def _strip_tags(s):
     return re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", "", s or ""))).strip()
-
-
-def _ddg_url(href):
-    """DDG 는 결과 주소를 //duckduckgo.com/l/?uddg=<진짜주소> 로 감싼다."""
-    href = _html.unescape(href or "")
-    if "uddg=" in href:
-        q = urllib.parse.parse_qs(urllib.parse.urlparse(href).query)
-        href = (q.get("uddg") or [href])[0]
-    if href.startswith("//"):
-        href = "https:" + href
-    return href
-
-
-def _ddg_ad(url):
-    # 광고는 duckduckgo.com/y.js 로 빠진다. 바깥 주소가 아니면 버린다.
-    return "duckduckgo.com" in url or not url.startswith("http")
-
-
-def parse_ddg_html(page, n=WEB_N):
-    """html.duckduckgo.com 결과 페이지 → [{title,url,snippet}]."""
-    out = []
-    for blk in re.split(r'<div[^>]+class="[^"]*\bresult\b', page)[1:]:
-        if "result--ad" in blk[:200]:
-            continue
-        a = re.search(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', blk, re.S) \
-            or re.search(r'href="([^"]+)"[^>]*class="result__a"[^>]*>(.*?)</a>', blk, re.S)
-        if not a:
-            continue
-        url = _ddg_url(a.group(1))
-        if _ddg_ad(url):
-            continue
-        sn = re.search(r'class="result__snippet"[^>]*>(.*?)</(?:a|div|td)>', blk, re.S)
-        out.append({"title": _strip_tags(a.group(2)), "url": url,
-                    "snippet": _strip_tags(sn.group(1)) if sn else ""})
-        if len(out) >= n:
-            break
-    return out
-
-
-def parse_ddg_lite(page, n=WEB_N):
-    """lite.duckduckgo.com 결과 페이지 (표 형태) → [{title,url,snippet}]."""
-    links = list(re.finditer(
-        r"<a[^>]+href=\"([^\"]+)\"[^>]*class=['\"]result-link['\"][^>]*>(.*?)</a>"
-        r"|<a[^>]+class=['\"]result-link['\"][^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>",
-        page, re.S))
-    out = []
-    for i, a in enumerate(links):
-        href, title = (a.group(1), a.group(2)) if a.group(1) else (a.group(3), a.group(4))
-        url = _ddg_url(href)
-        if _ddg_ad(url):
-            continue
-        end = links[i + 1].start() if i + 1 < len(links) else len(page)
-        sn = re.search(r"class=['\"]result-snippet['\"][^>]*>(.*?)</td>",
-                       page[a.end():end], re.S)
-        out.append({"title": _strip_tags(title), "url": url,
-                    "snippet": _strip_tags(sn.group(1)) if sn else ""})
-        if len(out) >= n:
-            break
-    return out
 
 
 def _get(url, timeout=10):
@@ -1548,18 +1607,140 @@ def _get(url, timeout=10):
         return status, r.read().decode("utf-8", "replace")
 
 
-def _ddg(query, n):
-    q = urllib.parse.urlencode({"q": query, "kl": "kr-kr"})
-    for base, parse in (("https://html.duckduckgo.com/html/?", parse_ddg_html),
-                        ("https://lite.duckduckgo.com/lite/?", parse_ddg_lite)):
-        status, page = _get(base + q)
-        # 막히면 200 이 아니라 202 + "anomaly" 페이지가 온다
-        if status == 202 or "anomaly" in page[:20000].lower():
+# 결과 한 건 = h3 를 품은 링크. 클래스 이름은 자주 바뀌어서 스니펫만 몇 후보로 찾는다.
+_GOOGLE_JS = """n => { const out = [], seen = new Set();
+  for (const h of document.querySelectorAll('#search a h3')) {
+    const a = h.closest('a'), url = a.href;
+    if (!url.startsWith('http') || seen.has(url)) continue; seen.add(url);
+    const box = a.closest('div.MjjYud') || a.closest('[data-hveid]') || a.parentElement;
+    const sn = box.querySelector('.VwiC3b, [data-sncf], [style*="-webkit-line-clamp"]');
+    out.push({title: h.innerText.trim(), url, snippet: sn ? sn.innerText.trim() : ''});
+    if (out.length >= n) break; }
+  return out; }"""
+
+
+def parse_google(page, n=WEB_N):
+    """구글 결과 HTML(--dump-dom) → [{title,url,snippet}]. 결과 = h3 를 품은 링크."""
+    hits = list(re.finditer(
+        r'<a\b[^>]*?\bhref="([^"]+)"[^>]*>(?:(?!</a>).){0,3000}?<h3\b[^>]*>(.*?)</h3>', page, re.S))
+    out, seen = [], set()
+    for i, m in enumerate(hits):
+        url = _html.unescape(m.group(1))
+        url = "https://www.google.com" + url if url.startswith("/") else url
+        if not url.startswith("http") or url in seen:
             continue
-        res = parse(page, n)
-        if res:
-            return res
-    raise SearchBlocked("DuckDuckGo 가 잠시 막았어요")
+        seen.add(url)
+        end = hits[i + 1].start() if i + 1 < len(hits) else len(page)
+        sn = re.search(r'class="[^"]*\bVwiC3b\b[^"]*"[^>]*>(.*?)</div>', page[m.end():end], re.S)
+        out.append({"title": _strip_tags(m.group(2)), "url": url,
+                    "snippet": _strip_tags(sn.group(1)) if sn else ""})
+        if len(out) >= n:
+            break
+    return out
+
+
+def _google_cli(url, n):
+    """playwright 가 없는 곳(폰 Termux)용: chromium 을 직접 띄워 DOM 을 받는다.
+    Termux: pkg install tur-repo x11-repo && pkg install chromium → chromium-browser."""
+    exe = shutil.which("chromium-browser") or shutil.which("chromium")
+    if not exe:
+        raise SearchBlocked("크롬이 없어요 (playwright·chromium 둘 다 없음)")
+    # Termux 는 안드로이드 앱 샌드박스 안이라 크롬 샌드박스가 못 뜬다 → --no-sandbox
+    r = subprocess.run([exe, "--headless", "--no-sandbox", "--disable-gpu", "--lang=ko-KR",
+                        "--disable-blink-features=AutomationControlled",
+                        "--user-agent=" + UA, "--virtual-time-budget=5000", "--dump-dom", url],
+                       capture_output=True, timeout=60)
+    res = parse_google(r.stdout.decode("utf-8", "replace"), n)
+    if not res:
+        raise SearchBlocked("구글이 잠시 막았어요")
+    return res
+
+
+def _pw_launch(p):
+    """PC 에 깔린 크롬 먼저(따로 안 받아도 됨), 없으면 playwright 가 받아 둔 chromium."""
+    args = ["--disable-blink-features=AutomationControlled"]
+    try:
+        return p.chromium.launch(channel="chrome", headless=True, args=args)
+    except Exception:
+        return p.chromium.launch(headless=True, args=args)
+
+
+def web_deps():
+    """구글 검색에 쓸 게 있나. 없으면 위키백과로만 찾는다.
+    playwright 가 있으면 실제로 브라우저를 띄워 본다 — 패키지만 있고 브라우저가 없는 경우가 흔하다."""
+    importlib.invalidate_caches()
+    pw = importlib.util.find_spec("playwright") is not None
+    if not pw:
+        br = bool(shutil.which("chromium-browser") or shutil.which("chromium"))
+    else:
+        try:
+            from playwright.sync_api import sync_playwright
+            with sync_playwright() as p:
+                _pw_launch(p).close()
+            br = True
+        except Exception:
+            br = False
+    return {"playwright": pw, "chromium": br, "ok": br}
+
+
+# 설치는 수 분 걸려서 요청 스레드 밖에서 돌리고, 화면은 GET 으로 상태를 본다
+_web_install = {"running": False, "error": "", "step": ""}
+
+
+def _install_web_deps():
+    """없는 것만 설치: playwright 패키지 → (그래도 브라우저가 없으면) chromium.
+    서버를 띄운 그 파이썬에 깐다 — 다른 파이썬에 깔면 import 가 안 된다."""
+    st = _web_install
+    try:
+        if not web_deps()["playwright"]:
+            st["step"] = "playwright 설치 중"
+            r = subprocess.run([sys.executable, "-m", "pip", "install", "playwright"],
+                               capture_output=True, text=True, timeout=900)
+            if r.returncode:
+                raise RuntimeError("pip 실패: " + (r.stderr or r.stdout).strip()[-300:])
+        # 크롬이 PC 에 있으면 여기서 이미 ok → 150MB 짜리 chromium 은 안 받는다
+        if not web_deps()["chromium"]:
+            st["step"] = "chromium 받는 중"
+            r = subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"],
+                               capture_output=True, text=True, timeout=1800)
+            if r.returncode:
+                raise RuntimeError("chromium 실패: " + (r.stderr or r.stdout).strip()[-300:])
+        if not web_deps()["ok"]:
+            raise RuntimeError("설치는 끝났는데 브라우저가 안 떠요")
+    except Exception as e:
+        st["error"] = str(e)[:400]
+    finally:
+        st["running"], st["step"] = False, ""
+
+
+def start_web_install():
+    """이미 돌고 있으면 또 띄우지 않는다 (버튼 두 번 눌러도 pip 하나)."""
+    if not _web_install["running"]:
+        _web_install.update(running=True, error="", step="준비 중")
+        threading.Thread(target=_install_web_deps, daemon=True).start()
+    return dict(_web_install)
+
+
+def _google(query, n):
+    """헤드리스 크롬으로 구글 검색 → [{title,url,snippet}]. PC 는 playwright, 폰은 chromium.
+    헤드리스 기본 UA 에는 'HeadlessChrome' 이 박혀 바로 막힌다 → UA 를 덮는다."""
+    url = "https://www.google.com/search?" + urllib.parse.urlencode({"q": query, "hl": "ko"})
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return _google_cli(url, n)
+    # shortcut: 검색마다 크롬을 띄운다(~1-2초). 자주 치면 브라우저를 살려두기.
+    with sync_playwright() as p:
+        b = _pw_launch(p)
+        try:
+            pg = b.new_page(locale="ko-KR", user_agent=UA)
+            pg.goto(url, timeout=20000)
+            if "/sorry/" in pg.url:
+                raise SearchBlocked("구글이 잠시 막았어요")
+            return [{k: _strip_tags(v) if k != "url" else v for k, v in r.items()}
+                    for r in pg.evaluate(_GOOGLE_JS, n)]
+        finally:
+            b.close()
 
 
 def _wiki(query, n):
@@ -1578,8 +1759,8 @@ def _wiki(query, n):
 
 
 def web_search(query, n=WEB_N):
-    """→ (결과, 출처). 출처는 'ddg' | 'wiki' | 'cache:…'. 둘 다 안 되면 예외."""
-    global _ddg_blocked_until
+    """→ (결과, 출처). 출처는 'google' | 'wiki' | 'cache:…'. 둘 다 안 되면 예외."""
+    global _google_blocked_until
     query = re.sub(r"\s+", " ", query or "").strip()[:120]
     if not query:
         return [], ""
@@ -1588,19 +1769,19 @@ def web_search(query, n=WEB_N):
     if hit and now - hit[0] < WEB_TTL:
         return hit[1], "cache:" + hit[2]
     res, src, why = [], "", ""
-    if now >= _ddg_blocked_until:
+    if now >= _google_blocked_until:
         try:
-            res, src = _ddg(query, n), "ddg"
+            res, src = _google(query, n), "google"
         except SearchBlocked as e:
-            _ddg_blocked_until = now + WEB_COOLDOWN
-            why = str(e)
+            _google_blocked_until = now + WEB_COOLDOWN
+            why = str(e)[:160]
         except Exception as e:
-            why = f"DuckDuckGo 실패: {e}"[:160]
+            why = f"구글 실패: {e}"[:160]
     if not res:
         try:
             res, src = _wiki(query, n), "wiki"
         except Exception as e:
-            raise RuntimeError(f"{why or 'DDG 쉬는 중'} · 위키 실패: {e}"[:200])
+            raise RuntimeError(f"{why or '구글 쉬는 중'} · 위키 실패: {e}"[:200])
     if len(_web_cache) > 200:
         _web_cache.clear()
     _web_cache[query] = (now, res, src)
@@ -1843,6 +2024,10 @@ class Handler(SimpleHTTPRequestHandler):
             if bal:
                 out["balances"] = bal
             return self._json(out)
+        if self.path == "/api/web-deps":
+            st = dict(_web_install)
+            # 설치 중엔 브라우저를 띄워 보지 않는다 — 반쯤 깔린 상태라 의미가 없다
+            return self._json({**st, **({} if st["running"] else web_deps())})
         if self.path == "/api/models":
             return self._json({"hermes": hermes_ok(), "providers": _catalog,
                                 "problems": _problems})
@@ -1859,6 +2044,9 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0))
+        if self.path == "/api/web-deps":
+            # 실행하는 명령은 고정이다 — 요청 본문으로 무엇을 깔지 받지 않는다
+            return self._json(start_web_install())
         if self.path == "/api/images":
             # 본문이 그림 자체다. JSON 으로 읽으면 당연히 깨진다 —
             # 다른 경로보다 먼저 처리해야 하는 이유.
@@ -2131,7 +2319,20 @@ class Handler(SimpleHTTPRequestHandler):
         pass
 
 
+def selftest_narration():
+    # 지문: *…* 를 쓴 방에만 규칙이 붙고, ** 굵게 ** 는 지문이 아니다
+    assert uses_narration([], "*고개를 끄덕인다* 좋아")
+    assert not uses_narration([], "**굵게** 쓴 말")
+    assert not uses_narration([], "별표 없음")
+    assert uses_narration([{"role": "user", "content": "*웃는다*"}], "응")
+    assert not uses_narration([{"role": "assistant", "content": "*웃는다*"}], "응")
+    s = build_system({"prompt": "P"}, [], "*손을 흔든다* 안녕", persona="빈집털이범")
+    assert "[지문]" in s and "빈집털이범의 메시지에서" in s
+    assert "[지문]" not in build_system({"prompt": "P"}, [], "안녕")
+
+
 def selftest():
+    selftest_narration()
     global NAI_FILE, store
     story = {
         "prompt": "P",
@@ -2214,6 +2415,22 @@ def selftest():
     memgot = build_system(ps, [], "", memory="지안과 약속함")
     assert "[장기 기억]\n지안과 약속함" in memgot, memgot
     assert "[장기 기억]" not in build_system(ps, [], "", memory="   ")
+    # 기억 칸 나누기: 옛 형식(머리말 없음) = 장기, 빈 칸은 프롬프트에서 빠진다
+    m4 = split_memory("옛 요약\n[관계도]\n지안 → 나: 친구\n[목표]\n")
+    assert m4 == {"장기 기억": "옛 요약", "단기 기억": "", "관계도": "지안 → 나: 친구", "목표": ""}, m4
+    assert join_memory(m4) == "[장기 기억]\n옛 요약\n\n[관계도]\n지안 → 나: 친구"
+    assert split_memory(join_memory(m4)) == m4
+    _orig_chat = globals()["chat"]
+    try:
+        globals()["chat"] = lambda *a, **k: "[장기 기억]\n새 사실\n[단기 기억]\n\n[관계도]\n\n[목표]\n탈출"
+        got = split_memory(condense("x/y", [{"role": "user", "content": "a"}],
+                                    "[단기 기억]\n옛 장면\n[관계도]\n옛 관계"))
+        assert got == {"장기 기억": "새 사실", "단기 기억": "", "관계도": "옛 관계", "목표": "탈출"}, got
+        globals()["chat"] = lambda *a, **k: "머리말 없는 요약"
+        got = split_memory(condense("x/y", [{"role": "user", "content": "a"}], "[목표]\n탈출"))
+        assert got["장기 기억"] == "머리말 없는 요약" and got["목표"] == "탈출", got
+    finally:
+        globals()["chat"] = _orig_chat
 
     # 요약: 모델이 죽어도 기존 기억을 날리지 않는다
     assert condense("없는/모델", [{"role": "user", "content": "x"}],
@@ -2634,6 +2851,33 @@ def selftest():
         urllib.request.urlopen = _real_open
         globals()["_by_model"].pop("_t/_m", None)
 
+    # 클라우드(CLI 없음): 구독 토큰으로 Messages API 를 직접 부른다
+    _real_which, _seen = shutil.which, []
+
+    def _anth(req, timeout=0):
+        _seen.append(req)
+        if req.full_url.endswith("/v1/messages"):
+            return _Resp({"content": [{"type": "text", "text": "구독답"}],
+                          "usage": {"input_tokens": 5, "output_tokens": 3}})
+        return _Resp({"data": [{"id": "claude-x", "display_name": "X"}]})
+    os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = "sk-ant-oat-test"
+    globals()["_by_model"]["anthropic/claude-x"] = {"id": "anthropic", "kind": "claude"}
+    try:
+        shutil.which = lambda n: None
+        urllib.request.urlopen = _anth
+        assert any(p.get("src") == "oauth" for p in discover_providers())
+        assert _claude_models() == [{"id": "claude-x", "name": "X"}]
+        meta = {}
+        assert chat("anthropic/claude-x", "S", [], "hi", meta=meta) == "구독답"
+        body = json.loads(_seen[-1].data)
+        assert _seen[-1].get_header("Authorization") == "Bearer sk-ant-oat-test"
+        assert body["system"][0]["text"].startswith("You are Claude Code")
+        assert body["system"][1]["text"].endswith("\n\nS") and meta["total_tokens"] == 8
+    finally:
+        shutil.which, urllib.request.urlopen = _real_which, _real_open
+        os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        globals()["_by_model"].pop("anthropic/claude-x", None)
+
     # 제공사 목록에 CLI 두 개가 다 뜨는가 (설치돼 있을 때만)
     provs = discover_providers()
     kinds = {p.get("kind") for p in provs}
@@ -2835,32 +3079,30 @@ def selftest():
         _catalog, _by_model, _problems = saved
 
     # ── 웹 검색 ──
-    page = (
-        '<div class="result results_links web-result"><h2 class="result__title">'
-        '<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg='
-        'https%3A%2F%2Fexample.com%2Fa&amp;rut=x">서울 <b>날씨</b></a></h2>'
-        '<a class="result__snippet" href="#">맑음 &amp; 12도</a></div>'
-        '<div class="result result--ad"><a class="result__a" '
-        'href="https://duckduckgo.com/y.js?ad=1">광고</a></div>'
-        '<div class="result results_links web-result"><a class="result__a" '
-        'href="https://b.kr/">둘째</a></div>')
-    r = parse_ddg_html(page)
-    assert [x["url"] for x in r] == ["https://example.com/a", "https://b.kr/"], r
-    assert r[0]["title"] == "서울 날씨" and r[0]["snippet"] == "맑음 & 12도", r
-    lite = ("<tr><td><a rel=\"nofollow\" href=\"https://c.kr/\" "
-            "class='result-link'>셋째</a></td></tr>"
-            "<tr><td class='result-snippet'>스니펫 <b>c</b></td></tr>")
-    assert parse_ddg_lite(lite) == [{"title": "셋째", "url": "https://c.kr/",
-                                      "snippet": "스니펫 c"}]
+    g = ('<a jsname="x" href="/goto?url=AA&amp;b=1"><h3 class="LC20lb">롯데월드 <b>어드벤처</b></h3></a>'
+         '<div class="VwiC3b yXK7lf">개장 10시 &amp; 폐장 22시</div>'
+         '<a href="https://x.kr/"><h3>둘째</h3></a><div><h3>AI 모드 대답:</h3></div>')
+    assert parse_google(g) == [
+        {"title": "롯데월드 어드벤처", "url": "https://www.google.com/goto?url=AA&b=1",
+         "snippet": "개장 10시 & 폐장 22시"},
+        {"title": "둘째", "url": "https://x.kr/", "snippet": ""}], parse_google(g)
     assert parse_plan("NONE") == "" and parse_plan("없음") == ""
     assert parse_plan("검색어: 성수동 카페\n설명") == "성수동 카페"
     assert parse_plan('"롯데월드 개장 시간"') == "롯데월드 개장 시간"
+    orig_spec, orig_which = importlib.util.find_spec, shutil.which
+    try:
+        importlib.util.find_spec, shutil.which = (lambda n: None), (lambda n: None)
+        assert web_deps() == {"playwright": False, "chromium": False, "ok": False}
+        shutil.which = lambda n: "/usr/bin/chromium" if n == "chromium" else None
+        assert web_deps()["ok"], "playwright 없어도 chromium 이 있으면 된다"
+    finally:
+        importlib.util.find_spec, shutil.which = orig_spec, orig_which
     wb = web_block("q", [{"title": "T", "snippet": "S", "url": "https://u"}])
     assert "1. T — S" in wb and "https://u" not in wb, "주소는 프롬프트에 안 넣는다"
     assert "[웹 검색: q]" in build_system({"prompt": "P"}, web=wb)
     assert "웹 검색" not in build_system({"prompt": "P"}), "꺼져 있으면 블록 없음"
-    # DDG 가 막히면 위키로 돌고, 쿨다운 동안은 DDG 를 다시 안 친다
-    global _ddg_blocked_until
+    # 구글이 막히거나 playwright 가 없으면 위키로 돌고, 쿨다운 동안은 구글을 다시 안 친다
+    global _google_blocked_until, _google
     calls = []
 
     class _R:
@@ -2870,15 +3112,16 @@ def selftest():
         def __exit__(s, *a): return False
 
     def _fake_web(req, timeout=0):
-        u = req.full_url
-        calls.append(u.split("/")[2])
-        if "duckduckgo" in u:
-            return _R(202, "<html>anomaly</html>")
+        calls.append(req.full_url.split("/")[2])
         return _R(200, json.dumps({"query": {"search": [
             {"title": "남산 타워", "snippet": "<span>서울</span> 전망대"}]}}))
-    _real_open = urllib.request.urlopen
-    urllib.request.urlopen = _fake_web
-    _web_cache.clear(); _ddg_blocked_until = 0.0
+
+    def _blocked_google(q, n):
+        calls.append("google")
+        raise SearchBlocked("막힘")
+    _real_open, _real_google = urllib.request.urlopen, _google
+    urllib.request.urlopen, _google = _fake_web, _blocked_google
+    _web_cache.clear(); _google_blocked_until = 0.0
     try:
         res, src = web_search("남산")
         assert src == "wiki" and res[0]["snippet"] == "서울 전망대", (src, res)
@@ -2886,10 +3129,13 @@ def selftest():
         assert web_search("남산")[1] == "cache:wiki", "같은 검색어는 캐시"
         calls.clear()
         web_search("다른 곳")
-        assert calls == ["ko.wikipedia.org"], f"쿨다운 중 DDG 를 쳤다: {calls}"
+        assert calls == ["ko.wikipedia.org"], f"쿨다운 중 구글을 쳤다: {calls}"
+        _web_cache.clear(); _google_blocked_until = 0.0
+        _google = lambda q, n: [{"title": "T", "url": "https://u", "snippet": "S"}]
+        assert web_search("서울") == (_google("", 0), "google")
     finally:
-        urllib.request.urlopen = _real_open
-        _web_cache.clear(); _ddg_blocked_until = 0.0
+        urllib.request.urlopen, _google = _real_open, _real_google
+        _web_cache.clear(); _google_blocked_until = 0.0
     print("selftest ok")
 
 

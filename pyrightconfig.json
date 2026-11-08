@@ -1,0 +1,6 @@
+{
+  "typeCheckingMode": "off",
+  "exclude": [".vs", ".trail", ".claude", "data", "__pycache__"],
+  "reportMissingImports": "none",
+  "reportMissingModuleSource": "none"
+}

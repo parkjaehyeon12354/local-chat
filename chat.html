@@ -115,6 +115,14 @@ button{font-family:inherit;}
 .modal input[type=text]:focus,.modal textarea:focus{border-color:#4a4a4a;}
 .modal ::placeholder{color:#5a5a5a;}
 .cnt{text-align:right;font-size:12px;font-weight:700;color:#fff;margin-top:5px;}
+.mtabs{display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;}
+.mtab{background:#1a1a1a;border:1px solid #333;color:#bbb;font-size:13px;padding:6px 14px;border-radius:999px;cursor:pointer;}
+.mtab:hover{color:#eee;}
+.mtab.on{background:#fff;border-color:#fff;color:#111;font-weight:600;}
+.modal.wide{width:720px;}
+.memmap{margin-bottom:10px;background:#111;border:1px solid #222;border-radius:10px;padding:8px;max-height:46vh;overflow:auto;}
+.memmap svg{width:100%;height:auto;display:block;}
+.memmap .none{color:#666;font-size:12px;padding:14px;text-align:center;}
 .mbtn{border:1px solid #383838;background:transparent;color:#ddd;border-radius:9px;
   padding:9px 18px;font-size:13.5px;cursor:pointer;}
 .mbtn:hover{background:#1e1e1e;}
@@ -204,7 +212,25 @@ button{font-family:inherit;}
 #chatWrap{flex:1;display:flex;flex-direction:column;min-width:0;}
 #scroll{flex:1;overflow-y:auto;min-height:0;}
 #msgs{max-width:770px;margin:0 auto;padding:30px 32px 18px;}
-.msg{margin:20px 0;word-break:break-word;}
+.msg{margin:20px 0;word-break:break-word;position:relative;}
+/* 지문 — *…* 로 감싼 부분. 별표는 감추고 흐린 기울임으로 대사와 구분한다 */
+.narr{color:#9a9a9a;font-style:italic;}
+.msg.user .bubble .narr{color:#a8a8a8;}
+/* 북마크 — 평소엔 흐리게, 꽂힌 건 또렷하게. 폰엔 hover 가 없어 숨기지는 않는다 */
+.bm-btn{background:none;border:0;cursor:pointer;font-size:13px;line-height:1;padding:3px 4px;border-radius:6px;opacity:.28;filter:grayscale(1);}
+.bm-btn:hover{opacity:.8;background:#1f1f1f;}
+.bm-btn.on{opacity:1;filter:none;}
+.msg.user .bm-row{display:flex;justify-content:flex-end;margin-top:3px;}
+.msg.assistant .bm-row{margin-top:6px;}
+.msg.flash{animation:bmflash 1.6s ease-out;}
+@keyframes bmflash{0%{background:rgba(122,162,247,.22);}100%{background:transparent;}}
+.bm-item{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid #262626;border-radius:10px;margin-top:8px;cursor:pointer;}
+.bm-item:hover{background:#1c1c1c;}
+.bm-who{flex:none;font-size:11px;color:#7aa2f7;margin-top:2px;width:30px;}
+.bm-txt{flex:1;font-size:13px;color:#ccc;line-height:1.55;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap;}
+.bm-del{flex:none;background:none;border:0;color:#777;cursor:pointer;font-size:14px;}
+.bm-del:hover{color:#e8e8e8;}
+.bm-empty{color:#777;font-size:13px;padding:18px 0;text-align:center;}
 .msg.assistant p{font-size:15px;line-height:1.75;margin:0 0 12px;color:#e8e8e8;}
 .msg.assistant p:last-child{margin-bottom:0;}
 .refused{margin:8px 0 4px;padding:7px 10px;border:1px solid #4a2a24;border-radius:8px;
@@ -287,7 +313,7 @@ button{font-family:inherit;}
       <button id="modelBtn"><span class="bolt" id="modelBtnIcon">⚡</span><span id="modelName">모델</span><span class="chev">⌄</span></button>
       <div id="modelPanel" class="panel"></div>
     </div>
-    <button class="circleic" title="보관">
+    <button class="circleic" id="btn-bm" title="북마크">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg>
     </button>
     <button class="circleic" id="btn-drawer" title="채팅방 설정">
@@ -325,7 +351,7 @@ button{font-family:inherit;}
         <textarea id="ta" rows="1" placeholder="메시지 보내기"></textarea>
         <div class="cbar">
           <div class="cleft">
-            <button class="cic" title="특수기능">✳</button>
+            <button class="cic" id="narrBtn" title="지문 — 고른 글을 *로 감싸요 (안 고르면 ** 사이에 커서)">✳</button>
             <button class="cic" title="명령">∕</button>
             <button class="cic" title="변환">⇅</button>
             <button class="cic" id="webBtn" title="웹 검색 — 켜면 필요할 때 검색해서 답에 참고해요">🔍</button>
@@ -343,7 +369,7 @@ button{font-family:inherit;}
   <div class="dr-h">채팅방 설정</div>
   <button class="dr-i" data-open="persona"><span class="dr-ic">👤</span>내 페르소나<span class="dr-v" id="drPersona"></span></button>
   <button class="dr-i" data-open="note"><span class="dr-ic">📝</span>유저 노트<span class="dr-v" id="drNote"></span></button>
-  <button class="dr-i" data-open="memory"><span class="dr-ic">🧠</span>장기 기억<span class="dr-v" id="drMem"></span></button>
+  <button class="dr-i" data-open="memory"><span class="dr-ic">🧠</span>기억<span class="dr-v" id="drMem"></span></button>
   <button class="dr-i" data-open="chronicle"><span class="dr-ic">📜</span>사건 기록<span class="dr-v" id="drChron"></span></button>
   <button class="dr-i" id="drImgBtn" data-open="img"><span class="dr-ic">🖼</span>이미지<span class="dr-v" id="drImg"></span></button>
   <button class="dr-i" data-open="gen"><span class="dr-ic">⚙</span>출력·추론<span class="dr-v" id="drGen"></span></button>
@@ -355,6 +381,11 @@ button{font-family:inherit;}
   <div class="modal-h"><h3 id="pmTitle">대화 프로필</h3><button class="modal-x" id="pmX">✕</button></div>
   <div class="modal-b" id="pmBody"></div>
   <div class="modal-f" id="pmFoot"></div>
+</div></div>
+
+<div class="mask" id="bmask"><div class="modal">
+  <div class="modal-h"><h3>북마크</h3><button class="modal-x" id="bmX">✕</button></div>
+  <div class="modal-b" id="bmBody"></div>
 </div></div>
 
 <div class="mask" id="nmask"><div class="modal">
@@ -442,6 +473,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape'){
     closePanels(); closeRowMenus();
     pmask.classList.remove('open'); nmask.classList.remove('open');
+    document.getElementById('bmask').classList.remove('open');
     drawer.classList.remove('open');
   }
 });
@@ -581,7 +613,7 @@ async function loadPersonas(){
 
 const pmask = document.getElementById('pmask');
 function openPersona(){ pmask.classList.add('open'); renderPersonaList(); }
-function closePersona(){ pmask.classList.remove('open'); }
+function closePersona(){ pmask.classList.remove('open'); pmask.querySelector('.modal').classList.remove('wide'); }
 
 function renderPersonaList(){
   document.getElementById('pmTitle').textContent = '내 페르소나';
@@ -684,8 +716,9 @@ function renderDrawer(){
   nv.textContent = userNote.trim() ? '켜짐' : '없음';
   nv.classList.toggle('on', !!userNote.trim());
   const mv = document.getElementById('drMem');
-  mv.textContent = memory.trim() ? memory.trim().length + '자' : '없음';
-  mv.classList.toggle('on', !!memory.trim());
+  const memLen = Object.values(splitMemory(memory)).join('').length;
+  mv.textContent = memLen ? memLen + '자' : '없음';
+  mv.classList.toggle('on', !!memLen);
   const cv = document.getElementById('drChron');
   cv.textContent = !chronicle.trim() ? '없음'
     : (loggedTurns ? '~' + loggedTurns + '턴' : chronicle.trim().length + '자');
@@ -856,23 +889,70 @@ function openChronicle(){
   pmask.classList.add('open');
 }
 
-/* 장기 기억 — 요약본. 손으로 고칠 수 있어야 한다(잘못 요약되면 그게 계속 따라온다). */
+/* 기억 — 문자열 하나에 [칸] 머리말로 나눠 담는다. server.py 의 MEM_KEYS·split_memory 와 같은 규칙.
+   머리말 없는 옛 기억은 통째로 장기 기억. */
+const MEM_KEYS = ['장기 기억', '단기 기억', '관계도', '목표'];
+const MEM_DESC = {
+  '장기 기억': '오래된 대화에서 알게 된 사실·약속·지난 사건. 요약할 때마다 합쳐져요.',
+  '단기 기억': '요약된 구간의 마지막 장면(장소·시간·직전 사건). 요약할 때마다 새로 덮어써요.',
+  '관계도': '인물 사이의 관계와 감정 변화. "이름 → 이름: 관계" 한 줄에 하나씩.',
+  '목표': '인물들이 지금 노리는 것, 남은 할 일.'};
+function splitMemory(s){
+  const out = Object.fromEntries(MEM_KEYS.map(k => [k, '']));
+  const re = new RegExp('^\\[(' + MEM_KEYS.join('|') + ')\\]\\s*$', 'gm');
+  const ms = [...String(s || '').matchAll(re)];
+  s = String(s || '');
+  out['장기 기억'] = s.slice(0, ms.length ? ms[0].index : s.length).trim();
+  ms.forEach((m, i) => {
+    const body = s.slice(m.index + m[0].length, i + 1 < ms.length ? ms[i + 1].index : s.length).trim();
+    out[m[1]] = (out[m[1]] + '\n' + body).trim();
+  });
+  return out;
+}
+const joinMemory = d => MEM_KEYS.filter(k => (d[k] || '').trim()).map(k => `[${k}]\n${d[k].trim()}`).join('\n\n');
+
+/* 손으로 고칠 수 있어야 한다(잘못 요약되면 그게 계속 따라온다). */
 function openMemory(){
-  document.getElementById('pmTitle').textContent = '장기 기억';
+  const d = splitMemory(memory);
+  let cur = MEM_KEYS[0];
+  document.getElementById('pmTitle').textContent = '기억';
   document.getElementById('pmBody').innerHTML =
-    '<div class="fld-d">오래된 대화의 요약이에요. 직접 고치거나 지울 수 있어요.</div>' +
+    '<div class="mtabs">' + MEM_KEYS.map(k => `<button class="mtab" data-k="${k}">${k}</button>`).join('') + '</div>' +
+    '<div class="fld-d" id="memDesc"></div>' +
+    '<div class="memmap" id="memMap" hidden></div>' +
     '<textarea id="memText" rows="12"></textarea>' +
     '<div class="cnt" id="memCnt"></div>';
   const t = document.getElementById('memText');
-  t.value = memory;
-  const c = () => { document.getElementById('memCnt').textContent = t.value.length; };
-  c(); t.oninput = c;
+  const map = document.getElementById('memMap');
+  // 관계도 탭이면 글을 그림으로도 보여 준다. 모양은 설정 → 관계도 모양.
+  // relmap.js 는 페이지 끝에서 읽혀서 여기선 이미 있다(창은 사용자가 눌러야 열린다).
+  const paintMap = () => {
+    if (cur !== '관계도' || !window.RelMap) return;
+    const s = RelMap.svg(localStorage.getItem('localchat.relmapStyle') || 'hub', t.value, 'memrm');
+    map.innerHTML = s || '<div class="none">"이름 → 이름: 관계" 를 한 줄에 하나씩 쓰면 그림이 돼요</div>';
+    RelMap.wire(map.querySelector('svg'));
+  };
+  const c = () => { document.getElementById('memCnt').textContent = t.value.length; paintMap(); };
+  const show = k => {
+    d[cur] = t.value;   // 탭을 옮겨도 고친 글이 남게
+    cur = k; t.value = d[k];
+    map.hidden = k !== '관계도';
+    pmask.querySelector('.modal').classList.toggle('wide', k === '관계도');
+    t.rows = k === '관계도' ? 6 : 12;
+    document.getElementById('memDesc').textContent = MEM_DESC[k];
+    document.querySelectorAll('.mtab').forEach(b => b.classList.toggle('on', b.dataset.k === k));
+    c();
+  };
+  document.querySelectorAll('.mtab').forEach(b => b.onclick = () => show(b.dataset.k));
+  t.value = d[cur]; show(cur);
+  t.oninput = c;
   document.getElementById('pmFoot').innerHTML =
-    '<button class="mbtn" id="memClear">비우기</button>' +
+    '<button class="mbtn" id="memClear">이 칸 비우기</button>' +
     '<button class="mbtn go" id="memSave">저장</button>';
   document.getElementById('memClear').onclick = () => { t.value = ''; c(); };
   document.getElementById('memSave').onclick = async () => {
-    memory = t.value;
+    d[cur] = t.value;
+    memory = joinMemory(d);
     renderNoteTag();
     closePersona();
     if (chatId) await saveChat();
@@ -1168,7 +1248,8 @@ async function openChat(id){
     fired: Array.isArray(m.fired) ? m.fired : [],
     think: (m.think && typeof m.think === 'object') ? m.think : null,
     web: (m.web && typeof m.web === 'object') ? m.web : null,
-    refused: !!m.refused
+    refused: !!m.refused,
+    bm: !!m.bm
   }));
   renderMessages();
   renderChats();
@@ -1209,12 +1290,28 @@ function imgSrc(n){
   const src = (/^https?:\/\//.test(u) || u.startsWith('/') || !base) ? u : base + '/' + u;
   return { src: src, label: String(im.label || '') };
 }
+// *지문* 을 흐린 기울임으로. 서버 NARR_RE 와 같은 규칙 — ** 굵게 ** 는 건드리지 않는다.
+// 글은 전부 텍스트 노드로만 넣는다(모델·사용자 글이라 HTML 로 해석하지 않음).
+const NARR_RE = /(?<!\*)\*(?!\*)([^*\n]+?)(?<!\*)\*(?!\*)/g;
+function fillNarr(el, text){
+  text = String(text || '');
+  NARR_RE.lastIndex = 0;
+  let last = 0, mo;
+  while ((mo = NARR_RE.exec(text))){
+    if (mo.index > last) el.appendChild(document.createTextNode(text.slice(last, mo.index)));
+    const s = document.createElement('span');
+    s.className = 'narr'; s.textContent = mo[1];
+    el.appendChild(s);
+    last = mo.index + mo[0].length;
+  }
+  if (last < text.length) el.appendChild(document.createTextNode(text.slice(last)));
+}
 // 토큰이 섞인 한 줄을 요소로 풀어 담는다. 모델 출력이라 textContent 만 쓴다.
 function appendLine(box, line){
   IMG_RE.lastIndex = 0;
   let last = 0, mo, wrote = false;
   const flush = t => { if (!t) return; const pe = document.createElement('p');
-    pe.textContent = t; box.appendChild(pe); wrote = true; };
+    fillNarr(pe, t); box.appendChild(pe); wrote = true; };
   while ((mo = IMG_RE.exec(line))){
     flush(line.slice(last, mo.index).trim());
     last = mo.index + mo[0].length;
@@ -1281,12 +1378,14 @@ function renderMessages(){
   const showActs = !generating && !!lastEntry && lastEntry.role === 'assistant' && !lastEntry.error;
   log.forEach((m, i) => {
     const div = document.createElement('div');
+    div.dataset.i = i;   // 북마크에서 이 자리로 뛰어오려고
     if (m.role === 'user'){
       div.className = 'msg user';
       const b = document.createElement('div');
       b.className = 'bubble';
-      b.textContent = m.content;
+      fillNarr(b, m.content);
       div.appendChild(b);
+      if (!m.error) div.appendChild(bmRow(m));
     } else {
       div.className = 'msg assistant' + (m.error ? ' error' : '');
       if (m.think) div.appendChild(thinkBox(m.think));
@@ -1320,6 +1419,7 @@ function renderMessages(){
       }
       const wb = makeWeb(m.web);
       if (wb) div.appendChild(wb);
+      if (!m.error) div.appendChild(bmRow(m));
       if (showActs && i === log.length - 1) div.appendChild(makeActionRow());
     }
     msgsEl.appendChild(div);
@@ -1336,13 +1436,17 @@ function renderMessages(){
 
 /* ── 웹 검색 ── */
 // 방을 열 때(위쪽 코드) 먼저 불릴 수 있어 const 대신 매번 찾는다
+// 설정에서 웹 검색을 꺼 두면 버튼을 숨기고 서버에도 안 보낸다 (방의 webOn 값은 그대로 둔다)
+const webAllowed = () => localStorage.getItem('localchat.webSearch') === '1';
 function renderWebBtn(){
   const webBtn = document.getElementById('webBtn');
+  webBtn.style.display = webAllowed() ? '' : 'none';  // .cic 의 display:flex 가 hidden 속성을 덮어서
   webBtn.classList.toggle('on', webOn);
   webBtn.title = webOn ? '웹 검색 켜짐 — 필요한 턴에만 검색해요' : '웹 검색 꺼짐';
 }
 document.getElementById('webBtn').onclick = () => { webOn = !webOn; renderWebBtn(); saveChat(); };
-const WEB_SRC = {ddg:'DuckDuckGo', wiki:'위키백과'};
+renderWebBtn();  // 방을 열기 전에도 설정대로 숨긴다
+const WEB_SRC = {google:'구글', wiki:'위키백과'};
 /* 답변 밑에 붙는 검색 칩. 펼치면 무엇을 보고 썼는지 결과 목록이 나온다. */
 function makeWeb(w){
   if (!w || !w.query) return null;
@@ -1417,7 +1521,7 @@ async function callChat(message){
         event_mode: eventMode,
         chron_all: chronAll,
         img_off: imgOff,
-        web_on: webOn,
+        web_on: webOn && webAllowed(),
         max_tokens: +(localStorage.getItem('localchat.maxTokens') || 0),
         keep_turns: +(localStorage.getItem('localchat.keepTurns') || 0),
         effort: localStorage.getItem('localchat.effort') || '',
@@ -1470,7 +1574,7 @@ async function saveChat(){
         web_on: webOn,
         persona_id: personaId,
         model: currentModel ? currentModel.pid + '/' + currentModel.mid : null,
-        log: log.filter(m => !m.error).map(m => ({role:m.role, content:m.content, fired:m.fired || [], think:m.think || null, web:m.web || null, refused:!!m.refused}))
+        log: log.filter(m => !m.error).map(m => ({role:m.role, content:m.content, fired:m.fired || [], think:m.think || null, web:m.web || null, refused:!!m.refused, bm:!!m.bm}))
       })
     });
     if (res.ok){
@@ -1480,6 +1584,80 @@ async function saveChat(){
   }catch(_){}
   loadChats();
 }
+
+/* ── 북마크 ── */
+// 메시지 하나에 꽂는 표시. 채팅 파일의 log 항목에 bm:true 로 같이 저장된다.
+function bmRow(m){
+  const row = document.createElement('div');
+  row.className = 'bm-row';
+  const b = document.createElement('button');
+  b.className = 'bm-btn' + (m.bm ? ' on' : '');
+  b.title = m.bm ? '북마크 빼기' : '북마크';
+  b.textContent = '🔖';
+  b.addEventListener('click', e => {
+    e.stopPropagation();
+    m.bm = !m.bm;
+    b.classList.toggle('on', m.bm); b.title = m.bm ? '북마크 빼기' : '북마크';
+    // 다시 그리면 스크롤이 맨 아래로 튄다 — 버튼만 바꾸고 저장한다
+    if (chatId || log.length) saveChat();
+  });
+  row.appendChild(b);
+  return row;
+}
+const bmask = document.getElementById('bmask');
+function openBookmarks(){
+  const body = document.getElementById('bmBody');
+  body.innerHTML = '';
+  const marked = log.map((m, i) => ({m, i})).filter(x => x.m.bm && !x.m.error);
+  if (!marked.length){
+    const d = document.createElement('div');
+    d.className = 'bm-empty';
+    d.textContent = '이 채팅에 북마크가 없어요. 메시지 아래 🔖 를 눌러 꽂아 두세요.';
+    body.appendChild(d);
+  }
+  marked.forEach(({m, i}) => {
+    const it = document.createElement('div');
+    it.className = 'bm-item';
+    const who = document.createElement('div');
+    who.className = 'bm-who'; who.textContent = m.role === 'user' ? '나' : 'AI';
+    const tx = document.createElement('div');
+    tx.className = 'bm-txt';
+    tx.textContent = String(m.content).replace(IMG_RE, '').replace(/\*/g, '').trim().slice(0, 300) || '(그림)';
+    const del = document.createElement('button');
+    del.className = 'bm-del'; del.title = '북마크 빼기'; del.textContent = '✕';
+    del.addEventListener('click', e => {
+      e.stopPropagation(); m.bm = false; saveChat(); renderMessages(); openBookmarks();
+    });
+    it.addEventListener('click', () => {
+      bmask.classList.remove('open');
+      const el = msgsEl.querySelector('.msg[data-i="' + i + '"]');
+      if (!el) return;
+      el.scrollIntoView({block:'center'});
+      el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+    });
+    it.appendChild(who); it.appendChild(tx); it.appendChild(del);
+    body.appendChild(it);
+  });
+  bmask.classList.add('open');
+}
+document.getElementById('btn-bm').onclick = e => { e.stopPropagation(); openBookmarks(); };
+document.getElementById('bmX').onclick = () => bmask.classList.remove('open');
+bmask.onclick = e => { if (e.target === bmask) bmask.classList.remove('open'); };
+
+/* ── 지문 ✳ ── */
+// 고른 글이 있으면 *…* 로 감싸고, 없으면 ** 를 넣고 그 사이에 커서를 둔다.
+document.getElementById('narrBtn').addEventListener('click', () => {
+  const s = ta.selectionStart, e = ta.selectionEnd, v = ta.value;
+  const sel = v.slice(s, e);
+  // 앞뒤 공백은 별표 밖으로 — '* 웃는다 *' 는 지문으로 안 잡힌다
+  const lead = sel.match(/^\s*/)[0], tail = sel.slice(lead.length).match(/\s*$/)[0];
+  const core = sel.slice(lead.length, sel.length - tail.length);
+  const ins = lead + '*' + core + '*' + tail;
+  ta.value = v.slice(0, s) + ins + v.slice(e);
+  const caret = core ? s + ins.length : s + lead.length + 1;
+  ta.focus(); ta.setSelectionRange(caret, caret);
+  autosize();
+});
 
 /* ── 입력창 ── */
 function autosize(){
@@ -1512,6 +1690,7 @@ function doSend(){
   startNewSession();
 })();
 </script>
+<script src="/relmap.js"></script>
 <script src="/mobile.js"></script>
 </body>
 </html>

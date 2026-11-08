@@ -8,6 +8,15 @@ Zero dependencies — Python standard library only, four static HTML pages.
 python3 server.py     # → http://127.0.0.1:8787
 ```
 
+Web search (🔍) opens Google in headless Chrome: `pip install playwright` on a PC
+(uses the installed Chrome). On a phone, run the server in Termux and install
+Chromium instead — without either it falls back to Wikipedia:
+
+```
+pkg install python tur-repo x11-repo && pkg install chromium
+python server.py
+```
+
 ## Why
 
 The original (Wrtn) is a hosted roleplay service. This is the same workflow — build a story,
@@ -55,7 +64,7 @@ Every turn the system prompt is built in a fixed order:
 story prompt
 play guide
 [what has happened so far]     ← event log, relevance-matched
-[long-term memory]             ← rolling summary of turns that scrolled off
+[장기 기억][단기 기억][관계도][목표] ← rolling summary of turns that scrolled off, empty slots skipped
 [<name> profile]               ← the persona you are playing
 [user note]                    ← rules scoped to this one chat
 [<title>]                      ← keyword-book notes that fired this turn
@@ -123,8 +132,13 @@ the conversation needs.
 ### Long-term memory
 
 Separate from the event log and optional. Keep the last N turns verbatim;
-everything older is condensed into a single rolling summary and folded into the
-prompt. Both the memory and the event log are editable by hand — a bad summary
+everything older is condensed into a rolling summary with four slots: 장기 기억
+(facts, promises, past events — merged), 단기 기억 (the last summarized scene —
+overwritten each time), 관계도 (relationships) and 목표 (goals). They live in the
+one `memory` string under `[slot]` headers; old header-less memory counts as 장기 기억.
+If the model breaks the format, only 장기 기억 is replaced. The 관계도 tab also
+draws the slot as an SVG (`relmap.js`, shared by chat and settings); the shape —
+중심형 / 목록형 / 위아래 / 관계 쌍 / 별자리 — is picked in Settings. Both the memory and the event log are editable by hand — a bad summary
 follows you forever otherwise.
 
 ## Data

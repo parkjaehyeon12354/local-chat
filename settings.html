@@ -40,6 +40,12 @@ select:focus{border-color:#4a4a4a;}
 .sw span{display:block;width:20px;height:20px;border-radius:50%;background:#8a8a8a;transition:transform .15s,background .15s}
 .sw.on{background:#f5442e}
 .sw.on span{background:#fff;transform:translateX(20px)}
+.rm-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;margin-top:12px}
+.rm-opt{background:#141414;border:2px solid #2a2a2a;border-radius:12px;padding:10px;cursor:pointer;color:#ccc;font:inherit;font-size:13px;text-align:left;display:flex;flex-direction:column;gap:8px}
+.rm-opt:hover{border-color:#444}
+.rm-opt.on{border-color:#f5442e;color:#fff}
+.rm-opt .rm-thumb{height:170px;overflow:hidden;border-radius:8px;background:#0f0f0f;display:flex;align-items:flex-start}
+.rm-opt svg{width:100%;height:auto;display:block}
 .line{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid #1c1c1c;font-size:13px;}
 .line:last-child{border-bottom:0;}
 .line .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
@@ -131,6 +137,24 @@ select:focus{border-color:#4a4a4a;}
   </div>
 
   <div class="card">
+    <h2>웹 검색</h2>
+    <div class="sw-row">
+      <div>
+        <div class="sw-t">채팅에서 웹 검색 쓰기</div>
+        <div class="desc">켜면 채팅 입력창에 🔍 버튼이 생기고, 방마다 켜고 끌 수 있습니다.
+          끄면 버튼이 숨고 어느 방에서도 검색하지 않습니다.</div>
+      </div>
+      <button class="sw" id="websearch" role="switch" aria-label="채팅에서 웹 검색 쓰기"><span></span></button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>관계도 모양</h2>
+    <div class="desc">채팅 서랍 → 기억 → <b>관계도</b> 탭에 그리는 그림입니다. 아래 그림은 예시예요.</div>
+    <div class="rm-grid" id="relmap"></div>
+  </div>
+
+  <div class="card">
     <h2>사용량 자동 새로고침</h2>
     <div class="desc">사용량·잔액 조회는 모델을 부르지 않아 <b>토큰을 쓰지 않습니다</b>. 모델 창을 열 때는 주기와 상관없이 항상 새로 불러옵니다.</div>
     <select id="poll">
@@ -189,6 +213,7 @@ select:focus{border-color:#4a4a4a;}
 </div></div>
 <div id="toast"></div>
 
+<script src="/relmap.js"></script>
 <script>
 // 저장 키 이름을 crack.* → localchat.* 로 바꿨다. 예전 설정이 사라지지 않게
 // 새 키가 비어 있을 때만 한 번 옮겨 담는다(옛 키는 지우지 않음 — 되돌릴 때 대비).
@@ -202,6 +227,8 @@ const KEY = 'localchat.defaultModel';   // "제공사id/모델id" — chat.html�
 const POLL = 'localchat.usagePoll';     // 사용량 자동 갱신 주기(초). 0 = 끔
 const KEEP = 'localchat.keepTurns';     // 0 = 요약 안 함
 const IMGNAME = 'localchat.imgName';    // '0' 이면 파일 이름을 안 따온다 (기본 켬)
+const RELMAP = 'localchat.relmapStyle';  // 관계도 모양 (relmap.js 의 STYLES id)
+const WEBSRCH = 'localchat.webSearch';  // '1' 이면 채팅에 🔍 웹 검색 버튼을 보인다 (기본 끔)
 const SUBMODEL = 'localchat.subModel';  // 요약 전용. 비면 본편 모델을 쓴다
 const SUBEFF = 'localchat.subEffort';   // 서브모델 추론 강도. 비면 안 보냄
 
@@ -256,9 +283,52 @@ async function load(){
   const paint = () => sw.classList.toggle('on', localStorage.getItem(IMGNAME) !== '0');
   paint();
   sw.onclick = () => {
-    localStorage.setItem(IMGNAME, localStorage.getItem(IMGNAME) === '0' ? '1' : '0');
-    paint(); toast('저장했어요');
+  localStorage.setItem(IMGNAME, localStorage.getItem(IMGNAME) === '0' ? '1' : '0');
+  paint(); toast('저장했어요');
   };
+
+  // 끔이 기본 — 검색은 바깥으로 요청이 나가고 서브 모델 호출도 늘어서 원하는 사람만 켠다
+  const ws = $('websearch');
+  const paintWs = () => ws.classList.toggle('on', localStorage.getItem(WEBSRCH) === '1');
+  paintWs();
+  ws.onclick = async () => {
+    const on = localStorage.getItem(WEBSRCH) !== '1';
+    localStorage.setItem(WEBSRCH, on ? '1' : '0');
+    paintWs(); toast('저장했어요');
+    if (on) checkWebDeps();
+  };
+  // 켤 때 구글 검색용 브라우저가 있나 본다. 없어도 위키백과로는 찾으니 켜기는 그대로 둔다.
+  async function checkWebDeps(){
+    let d;
+    try { d = await (await fetch('/api/web-deps')).json(); } catch (e) { return; }
+    if (d.running) return pollWebDeps();
+    if (d.ok) return;
+    const miss = [!d.playwright && 'playwright', !d.chromium && 'chromium'].filter(Boolean).join(', ');
+    if (!confirm(`구글 검색에 필요한 ${miss} 이(가) 없어요.\n설치할까요? (chromium 은 약 150MB, 몇 분 걸릴 수 있어요)\n\n취소하면 위키백과로만 검색해요.`)) return;
+    try { await fetch('/api/web-deps', {method:'POST'}); } catch (e) { return toast('설치를 시작하지 못했어요'); }
+    pollWebDeps();
+  }
+  async function pollWebDeps(){
+    toast('웹 검색 준비물을 설치하는 중… 이 페이지를 닫아도 계속돼요');
+    for (;;) {
+      await new Promise(r => setTimeout(r, 3000));
+      let d;
+      try { d = await (await fetch('/api/web-deps')).json(); } catch (e) { continue; }
+      if (d.running) continue;
+      return toast(d.error ? '설치 실패: ' + d.error : (d.ok ? '설치 끝 — 이제 구글로 검색해요' : '설치가 끝났지만 브라우저가 안 떠요'));
+    }
+  }
+
+  // 관계도 모양 — 다섯 개를 예시 그림으로 보여 주고 누르면 고른다 (기본 중심형)
+  const paintRm = () => {
+    const cur = localStorage.getItem(RELMAP) || 'hub';
+    $('relmap').innerHTML = RelMap.STYLES.map(([id, name]) =>
+      `<button class="rm-opt${id === cur ? ' on' : ''}" data-id="${id}" aria-pressed="${id === cur}">` +
+      `<span>${name}</span><span class="rm-thumb">${RelMap.svg(id, RelMap.SAMPLE, 'rm-' + id)}</span></button>`).join('');
+    $('relmap').querySelectorAll('.rm-opt').forEach(b => b.onclick = () => {
+      localStorage.setItem(RELMAP, b.dataset.id); paintRm(); toast('저장했어요'); });
+  };
+  paintRm();
 
   $('poll').value = localStorage.getItem(POLL) || '0';
   $('poll').onchange = () => { localStorage.setItem(POLL, $('poll').value); toast('저장했어요'); };
