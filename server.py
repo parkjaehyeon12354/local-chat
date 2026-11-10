@@ -1958,6 +1958,23 @@ class Handler(SimpleHTTPRequestHandler):
     # /api/<종류>  →  (폴더, 최대개수). drafts 와 chats 는 완전히 같은 코드다.
     KINDS = {"drafts": (DRAFTS, MAX_DRAFTS), "chats": (CHATS, MAX_CHATS)}
 
+    # 정적 서빙은 루트 바로 밑의 페이지·스크립트·스타일만. 루트가 프로젝트 폴더라
+    # 막지 않으면 data/(채팅·백업·평문 키), server.py, .claude/ 까지 그대로 나간다.
+    PUBLIC = (".html", ".js", ".css")
+
+    @staticmethod
+    def _public(path):
+        p = urllib.parse.unquote(path.split("?")[0].split("#")[0])
+        return p == "/" or (p.count("/") == 1 and "\\" not in p
+                            and p.endswith(Handler.PUBLIC))
+
+    def send_head(self):
+        # do_GET 과 do_HEAD 가 둘 다 여기를 지난다 — 한 곳에서 막는다
+        if not self._public(self.path):
+            self.send_error(404)
+            return None
+        return super().send_head()
+
     def _kind(self):
         seg = self.path.split("?")[0].split("/")
         if len(seg) >= 3 and seg[1] == "api" and seg[2] in self.KINDS:
@@ -3136,6 +3153,16 @@ def selftest():
     finally:
         urllib.request.urlopen, _google = _real_open, _real_google
         _web_cache.clear(); _google_blocked_until = 0.0
+
+    # 정적 서빙 허용 목록 — 페이지는 열리고 데이터·소스·설정은 안 열린다
+    for p in ("/", "/?x=1", "/chat.html", "/builder.html?id=ab12", "/mobile.js",
+              "/mobile.css", "/relmap.js"):
+        assert Handler._public(p), f"막히면 안 된다: {p}"
+    for p in ("/data/providers.json", "/data/", "/data/backups/", "/server.py",
+              "/.claude/settings.local.json", "/test_template.cjs", "/README.md",
+              "/%2e%2e/server.py", "/data%2fnovelai.json", "/..%5cserver.py",
+              "/chat.html/", "/.trail/hook.cjs"):
+        assert not Handler._public(p), f"열리면 안 된다: {p}"
     print("selftest ok")
 
 
