@@ -1277,6 +1277,9 @@ function makeActionRow(){
 // {img::N} → 실제 그림. 저장은 토큰 그대로 두고 그릴 때만 바꾼다 —
 // 나중에 이미지를 갈아끼우면 옛 대화도 새 그림으로 뜬다.
 const IMG_RE = /\{img::\s*(\d+)\s*\}/g;
+// 크랙 프롬프트가 시키는 마크다운 그림 ![설명](https://…) 도 그린다. http(s) 만.
+const MD_IMG_RE = /!\[([^\]\n]*)\]\((https?:\/\/[^\s)]+)\)/g;
+const ANY_IMG_RE = new RegExp(IMG_RE.source + '|' + MD_IMG_RE.source, 'g');
 function imgSrc(n){
   const list = (currentStory && currentStory.images) || [];
   const byN = {}; const rest = [];
@@ -1299,32 +1302,41 @@ function fillNarr(el, text){
   NARR_RE.lastIndex = 0;
   let last = 0, mo;
   while ((mo = NARR_RE.exec(text))){
-    if (mo.index > last) el.appendChild(document.createTextNode(text.slice(last, mo.index)));
+    if (mo.index > last) addBold(el, text.slice(last, mo.index));
     const s = document.createElement('span');
     s.className = 'narr'; s.textContent = mo[1];
     el.appendChild(s);
     last = mo.index + mo[0].length;
   }
-  if (last < text.length) el.appendChild(document.createTextNode(text.slice(last)));
+  if (last < text.length) addBold(el, text.slice(last));
+}
+// **굵게** → <b>. 역시 텍스트 노드로만
+function addBold(el, t){
+  t.split(/\*\*([^*\n]+?)\*\*/).forEach((part, i) => {
+    if (!part) return;
+    if (i % 2){ const b = document.createElement('b'); b.textContent = part; el.appendChild(b); }
+    else el.appendChild(document.createTextNode(part));
+  });
 }
 // 토큰이 섞인 한 줄을 요소로 풀어 담는다. 모델 출력이라 textContent 만 쓴다.
 function appendLine(box, line){
-  IMG_RE.lastIndex = 0;
+  ANY_IMG_RE.lastIndex = 0;
   let last = 0, mo, wrote = false;
   const flush = t => { if (!t) return; const pe = document.createElement('p');
     fillNarr(pe, t); box.appendChild(pe); wrote = true; };
-  while ((mo = IMG_RE.exec(line))){
+  while ((mo = ANY_IMG_RE.exec(line))){
     flush(line.slice(last, mo.index).trim());
     last = mo.index + mo[0].length;
     const off = imgOff || (currentStory && currentStory.imgOn === false);
-    const n = parseInt(mo[1], 10), got = off ? null : imgSrc(n);
+    const n = mo[1] ? parseInt(mo[1], 10) : 0;
+    const got = off ? null : n ? imgSrc(n) : { src: mo[3], label: mo[2] };
     if (off){
       // 껐으면 옛 대화의 토큰도 조용히 감춘다. 원문은 그대로 남아 다시 켜면 돌아온다
     } else if (got){
       const im = document.createElement('img');
       im.className = 'msg-img'; im.src = got.src; im.alt = got.label;
       im.title = got.label; im.loading = 'lazy';
-      im.onerror = () => { im.replaceWith(missingImg('이미지 ' + n + ' 못 불러옴')); };
+      im.onerror = () => { im.replaceWith(missingImg((n ? '이미지 ' + n : '그림') + ' 못 불러옴')); };
       box.appendChild(im);
     } else {
       // 조용히 지우지 않는다 — 등록을 빠뜨린 걸 알아야 고친다
@@ -1623,7 +1635,7 @@ function openBookmarks(){
     who.className = 'bm-who'; who.textContent = m.role === 'user' ? '나' : 'AI';
     const tx = document.createElement('div');
     tx.className = 'bm-txt';
-    tx.textContent = String(m.content).replace(IMG_RE, '').replace(/\*/g, '').trim().slice(0, 300) || '(그림)';
+    tx.textContent = String(m.content).replace(ANY_IMG_RE, '').replace(/\*/g, '').trim().slice(0, 300) || '(그림)';
     const del = document.createElement('button');
     del.className = 'bm-del'; del.title = '북마크 빼기'; del.textContent = '✕';
     del.addEventListener('click', e => {
