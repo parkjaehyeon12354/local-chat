@@ -17,16 +17,24 @@ import android.webkit.WebViewClient;
 import com.chaquo.python.Python;
 import com.chaquo.python.android.AndroidPlatform;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.net.InetSocketAddress;
-import java.net.Socket;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 public class MainActivity extends Activity {
     static final String HOME = "http://127.0.0.1:8787/";
     static final int PICK = 1;
-    // 액티비티가 다시 만들어져도(회전 등) 서버는 프로세스에 하나만
+    // 액티비티가 다시 만들어져도(회전 등) 서버와 토큰은 프로세스에 하나만
     static volatile boolean serverStarted;
+    static volatile String token;
 
     WebView web;
     ValueCallback<Uri[]> pending;
@@ -79,17 +87,52 @@ public class MainActivity extends Activity {
                 "text/html; charset=utf-8", null);
         startServer();
         new Thread(() -> {
-            // 서버는 모델 목록을 먼저 받아 온 뒤에 포트를 연다 — 열릴 때까지 기다린다
+            // 서버는 모델 목록을 먼저 받아 온 뒤에 포트를 연다 — 열릴 때까지 기다린다.
+            // 열렸다고 바로 믿지 않는다: 같은 폰의 다른 앱이 8787 을 먼저 차지했을 수 있다.
+            // 토큰을 아는 우리 서버만 nonce 의 HMAC 을 맞힌다 — 맞을 때만 (쿠키를 실어) 연다.
             for (int i = 0; i < 600; i++) {
-                try (Socket so = new Socket()) {
-                    so.connect(new InetSocketAddress("127.0.0.1", 8787), 300);
-                    runOnUiThread(() -> web.loadUrl(HOME));
+                int r = hello(MainActivity.token);
+                if (r == 1) { runOnUiThread(() -> web.loadUrl(HOME)); return; }
+                if (r == -1) {
+                    runOnUiThread(() -> web.loadData("<body style='background:#1f1b24;color:#ddd;"
+                            + "font:18px sans-serif;padding:2em'>다른 앱이 8787 포트를 쓰고 있어요. "
+                            + "그 앱을 끄고 로컬챗을 다시 여세요.</body>", "text/html; charset=utf-8", null));
                     return;
-                } catch (Exception e) {
-                    try { Thread.sleep(200); } catch (InterruptedException ie) { return; }
                 }
+                try { Thread.sleep(200); } catch (InterruptedException ie) { return; }
             }
         }).start();
+    }
+
+    /** 1 = 우리 서버, 0 = 아직 안 열림, -1 = 다른 무언가가 8787 에 있다 */
+    static int hello(String token) {
+        byte[] nb = new byte[16];
+        new SecureRandom().nextBytes(nb);
+        StringBuilder n = new StringBuilder();
+        for (byte b : nb) n.append(String.format("%02x", b));
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(HOME + "__hello?n=" + n).openConnection();
+            c.setConnectTimeout(300);
+            c.setReadTimeout(2000);
+            if (c.getResponseCode() != 200) return -1;
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            try (InputStream in = c.getInputStream()) {
+                byte[] chunk = new byte[256];
+                for (int k; (k = in.read(chunk)) > 0 && buf.size() < 1024; ) buf.write(chunk, 0, k);
+            }
+            String got = buf.toString("US-ASCII").trim();
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(token.getBytes(StandardCharsets.US_ASCII), "HmacSHA256"));
+            StringBuilder want = new StringBuilder();
+            for (byte b : mac.doFinal(n.toString().getBytes(StandardCharsets.US_ASCII)))
+                want.append(String.format("%02x", b));
+            return MessageDigest.isEqual(want.toString().getBytes(), got.getBytes()) ? 1 : -1;
+        } catch (Exception e) {
+            return 0;     // 아직 안 열림(연결 거부) 등 — 다시 시도
+        } finally {
+            if (c != null) c.disconnect();
+        }
     }
 
     void startServer() {
@@ -100,7 +143,8 @@ public class MainActivity extends Activity {
         // 켤 때마다 새 토큰. 웹뷰만 이 쿠키를 갖고, 같은 폰의 다른 앱은 서버에 못 붙는다
         byte[] b = new byte[32];
         new SecureRandom().nextBytes(b);
-        String token = Base64.encodeToString(b, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+        token = Base64.encodeToString(b, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+        String token = MainActivity.token;
         CookieManager.getInstance().setCookie(HOME, "lc=" + token + "; Path=/; HttpOnly; SameSite=Strict");
         CookieManager.getInstance().flush();
         new Thread(() -> {

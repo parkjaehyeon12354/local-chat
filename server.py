@@ -14,6 +14,7 @@ import re
 import hashlib
 import hmac
 import importlib.util
+import ipaddress
 import shutil
 import socket
 import subprocess
@@ -26,7 +27,8 @@ import urllib.request
 import uuid
 import zipfile
 from datetime import date
-from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+from http.server import (ThreadingHTTPServer, SimpleHTTPRequestHandler,
+                         BaseHTTPRequestHandler)
 from pathlib import Path
 
 # 데이터 위치. 다른 드라이브/폴더에 두려면 LOCALCHAT_DATA 환경변수만 지정한다.
@@ -988,6 +990,11 @@ def ag_finish(url_or_query):
             time.sleep(5)
     store.put_json(AG_FILE, {"refresh": d["refresh_token"], "email": email,
                              "project": pid or "rising-fact-p41fc"}, private=True)
+    # 끝났으니 51121 은 닫는다 (다음 로그인 때 다시 연다). 콜백 스레드 밖이라 shutdown 해도 안 막힌다
+    while _ag_srv:
+        s = _ag_srv.pop()
+        s.shutdown()
+        s.server_close()
     refresh_models()
     return email
 
@@ -1001,11 +1008,15 @@ def _ag_listen():
     if _ag_srv:
         return
 
-    class CB(SimpleHTTPRequestHandler):
+    # SimpleHTTPRequestHandler 가 아니라 Base — HEAD 등으로 작업 폴더 파일을 내주면 안 된다
+    class CB(BaseHTTPRequestHandler):
         def do_GET(self):
             # 여기선 받아 두기만 한다. 폰에선 이 순간 앱이 백그라운드라 인터넷이 막혀 있다 —
             # 로컬챗 화면으로 돌아오면 설정 페이지가 마무리를 부른다.
-            ok = self.path.startswith("/oauth-callback") and "code=" in self.path
+            # 진행 중인 로그인의 state 가 맞을 때만 — 아무나 코드를 밀어 넣지 못하게.
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            ok = (self.path.startswith("/oauth-callback") and q.get("code")
+                  and (q.get("state") or [""])[0] in _ag["pending"])
             if ok:
                 _ag["code"] = self.path
             msg = ("받았어요. 로컬챗으로 돌아가면 로그인이 끝나요." if ok
@@ -2219,10 +2230,13 @@ class Handler(SimpleHTTPRequestHandler):
         """막을 요청인가. Host 는 localhost 나 IP 숫자 주소만 — 도메인이면 DNS rebinding 이다.
         Origin 이 붙어 오면(브라우저의 fetch·폼) 그 Host 와 같아야 — 다르면 다른 사이트의 CSRF 다.
         --lan 으로 폰에서 http://192.168.x.x:8787 로 오는 건 IP 라 통과한다."""
-        name = host.rsplit(":", 1)[0].strip("[]").lower() if host else ""
-        ip_like = name == "localhost" or re.fullmatch(r"[\d.]+|[0-9a-f:]+", name or "x")
-        if not ip_like:
-            return True
+        name = (host[1:host.find("]")] if host.startswith("[")
+                else host.rsplit(":", 1)[0]).lower()
+        if name != "localhost":
+            try:
+                ipaddress.ip_address(name)      # 글자 모양 말고 진짜 IP 인지 — 'cafe' 같은 이름을 걸러낸다
+            except ValueError:
+                return True
         return bool(origin) and origin != "http://" + host
 
     def parse_request(self):
@@ -2231,6 +2245,16 @@ class Handler(SimpleHTTPRequestHandler):
             return False
         if self._foreign(self.headers.get("Host", ""), self.headers.get("Origin", "")):
             self.send_error(403)
+            return False
+        if self.TOKEN and self.path.startswith("/__hello?n="):
+            # 앱이 페이지를 열기 전에 '8787 에 있는 게 진짜 우리 서버인가'를 묻는다.
+            # 토큰을 아는 쪽만 맞는 답을 낼 수 있다 — 포트를 먼저 차지한 다른 앱은 못 한다.
+            n = self.path.split("=", 1)[1][:64].encode()
+            body = hmac.new(self.TOKEN.encode(), n, hashlib.sha256).hexdigest().encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             return False
         if self.TOKEN:
             got = ""
@@ -3261,6 +3285,7 @@ def selftest():
         assert not f("192.168.0.5:8787", "http://192.168.0.5:8787") and not f("[::1]:8787", "")
         assert f("127.0.0.1:8787", "https://evil.example") and f("evil.example:8787", "")
         assert f("evil.example:8787", "http://evil.example:8787") and f("", "")
+        assert f("cafe:8787", "") and f("1.2.3:8787", "") and not f("localhost:8787", "")
 
         # Antigravity(구글 로그인): refresh → 접근 토큰, assistant→model, 생각 조각은 답에서 뺀다
         _sent = []
