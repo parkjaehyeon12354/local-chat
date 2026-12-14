@@ -82,9 +82,7 @@ public class MainActivity extends Activity {
             web.restoreState(state);
             return;
         }
-        web.loadData("<body style='background:#1f1b24;color:#ddd;font:18px sans-serif;"
-                + "display:grid;place-items:center;height:90vh'>서버를 켜는 중…</body>",
-                "text/html; charset=utf-8", null);
+        note("서버를 켜는 중…");
         startServer();
         new Thread(() -> {
             // 서버는 모델 목록을 먼저 받아 온 뒤에 포트를 연다 — 열릴 때까지 기다린다.
@@ -93,15 +91,19 @@ public class MainActivity extends Activity {
             for (int i = 0; i < 600; i++) {
                 int r = hello(MainActivity.token);
                 if (r == 1) { runOnUiThread(() -> web.loadUrl(HOME)); return; }
-                if (r == -1) {
-                    runOnUiThread(() -> web.loadData("<body style='background:#1f1b24;color:#ddd;"
-                            + "font:18px sans-serif;padding:2em'>다른 앱이 8787 포트를 쓰고 있어요. "
-                            + "그 앱을 끄고 로컬챗을 다시 여세요.</body>", "text/html; charset=utf-8", null));
-                    return;
-                }
+                if (r == -1) { runOnUiThread(() -> note(PORT_TAKEN)); return; }
                 try { Thread.sleep(200); } catch (InterruptedException ie) { return; }
             }
         }).start();
+    }
+
+    static final String PORT_TAKEN = "다른 앱이 8787 포트를 쓰고 있어요. 그 앱을 끄고 로컬챗을 다시 여세요.";
+
+    /** 안내 한 줄. loadData 는 본문을 URL 로 읽어 '#'(색 코드)에서 잘리므로 WithBaseURL 을 쓴다 */
+    void note(String text) {
+        web.loadDataWithBaseURL(null, "<meta name=viewport content='width=device-width'>"
+                + "<body style='background:#1f1b24;color:#ddd;font:18px sans-serif;padding:2em;"
+                + "white-space:pre-wrap'>" + text + "</body>", "text/html", "utf-8", null);
     }
 
     /** 1 = 우리 서버, 0 = 아직 안 열림, -1 = 다른 무언가가 8787 에 있다 */
@@ -152,9 +154,10 @@ public class MainActivity extends Activity {
                 Python.getInstance().getModule("android_main").callAttr("main", data, token);
             } catch (Exception e) {
                 Log.e("localchat", "server died", e);
-                String msg = String.valueOf(e.getMessage()).replace("<", "&lt;");
-                runOnUiThread(() -> web.loadData("<pre style='white-space:pre-wrap'>서버가 멈췄어요\n\n"
-                        + msg + "</pre>", "text/html; charset=utf-8", null));
+                String raw = String.valueOf(e.getMessage());
+                String msg = raw.contains("Address already in use") ? PORT_TAKEN
+                        : "서버가 멈췄어요\n\n" + raw.replace("&", "&amp;").replace("<", "&lt;");
+                runOnUiThread(() -> note(msg));
             }
         }, "server").start();
     }
