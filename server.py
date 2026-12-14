@@ -12,6 +12,7 @@ import os
 import random
 import re
 import hashlib
+import hmac
 import importlib.util
 import shutil
 import socket
@@ -780,6 +781,10 @@ def discover_providers():
         found.insert(0, {"id": "antigravity", "name": "Antigravity", "icon": "🚀",
                          "color": "#4285f4", "kind": "agy", "src": "cli",
                          "desc": "Antigravity CLI 구독을 그대로 쓴다"})
+    elif (store.get_json(AG_FILE) or {}).get("refresh"):
+        found.insert(0, {"id": "antigravity", "name": "Antigravity", "icon": "🚀",
+                         "color": "#4285f4", "kind": "agoauth", "src": "oauth",
+                         "desc": "구글 로그인으로 직접 부른다 (비공식)"})
     found.append({"id": "ollama", "name": "로컬 (ollama)", "icon": "🖥️",
                   "color": "#9a9a9a", "url": "http://127.0.0.1:11434/v1",
                   "key_env": None, "src": "local", "desc": "내 GPU 에서 돈다"})
@@ -837,6 +842,228 @@ def _claude_api(path, body=None):
             return json.loads(r.read())
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"Anthropic {e.code}: {e.read()[:300].decode('utf-8', 'replace')}")
+
+
+CLAUDE_TOKEN = "claude-token.json"   # 설정에서 넣은 구독 토큰 (CLI 가 없는 폰·클라우드용)
+
+
+def load_claude_token():
+    """저장해 둔 구독 토큰을 환경변수로. 환경변수를 이미 준 곳(클라우드)은 그쪽이 이긴다."""
+    tok = (store.get_json(CLAUDE_TOKEN) or {}).get("token", "")
+    if tok and not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = tok
+
+
+def set_claude_token(tok):
+    """빈 값이면 지운다. 넣을 땐 실제로 모델 목록을 불러 확인하고, 틀리면 원래대로 돌린다."""
+    old = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
+    if not tok:
+        store.delete(CLAUDE_TOKEN)
+        os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        return None
+    os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = tok
+    try:
+        _claude_api("/v1/models?limit=1")
+    except Exception as e:
+        if old:
+            os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = old
+        else:
+            os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        return str(e)
+    store.put_json(CLAUDE_TOKEN, {"token": tok}, private=True)
+    return None
+
+
+# ── Antigravity 구독 (CLI 없이). 비공식: Antigravity 앱인 척 구글 내부 API 를 부른다.
+#    구글이 제3자 클라이언트 계정을 제한할 수 있다 — 설정 화면에 경고를 띄운다.
+#    값 출처: github.com/NoeFabris/opencode-antigravity-auth (src/constants.ts 등)
+#    구글 클라이언트 id·secret 은 저장소에 두지 않는다 (공개 저장소 + GitHub 푸시 차단).
+#    server.py 옆 ag-client.json {"client_id": "...", "client_secret": "..."} (.gitignore) 에서 읽는다.
+AG_FILE = "antigravity.json"      # {refresh, project, email}
+try:
+    _agc = json.loads((ROOT / "ag-client.json").read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    _agc = {}
+AG_CLIENT = _agc.get("client_id", "")
+AG_SECRET = _agc.get("client_secret", "")
+AG_REDIRECT = "http://localhost:51121/oauth-callback"
+AG_SCOPES = " ".join("https://www.googleapis.com/auth/" + s for s in (
+    "cloud-platform", "userinfo.email", "userinfo.profile", "cclog",
+    "experimentsandconfigs"))
+AG_HOST = "https://daily-cloudcode-pa.googleapis.com"
+AG_UA = "antigravity/hub/2.24.0 (aidev_client; os_type=darwin; arch=arm64; cl=1000335682)"
+AG_PRELUDE = "You are Antigravity, a powerful agentic AI coding assistant."
+_ag = {"access": "", "exp": 0, "pending": {}}   # 메모리에만: 접근 토큰, 진행 중인 로그인
+
+
+def _ag_post(url, body, headers=None, form=False):
+    data = urllib.parse.urlencode(body).encode() if form else json.dumps(body).encode()
+    h = {"Content-Type": "application/x-www-form-urlencoded" if form else "application/json",
+         **(headers or {})}
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, data, h), timeout=300) as r:
+            return json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Antigravity {e.code}: {e.read()[:300].decode('utf-8', 'replace')}")
+
+
+def _ag_token():
+    """refresh 토큰 → 접근 토큰. 만료 1분 전까지 재사용한다."""
+    if _ag["access"] and time.time() < _ag["exp"] - 60:
+        return _ag["access"]
+    acc = store.get_json(AG_FILE) or {}
+    if not acc.get("refresh"):
+        raise RuntimeError("Antigravity 로그인이 필요해요 (설정)")
+    d = _ag_post("https://oauth2.googleapis.com/token", {
+        "grant_type": "refresh_token", "refresh_token": acc["refresh"],
+        "client_id": AG_CLIENT, "client_secret": AG_SECRET}, form=True)
+    _ag["access"], _ag["exp"] = d["access_token"], time.time() + int(d.get("expires_in", 3600))
+    if d.get("refresh_token") and d["refresh_token"] != acc["refresh"]:
+        store.put_json(AG_FILE, {**acc, "refresh": d["refresh_token"]}, private=True)
+    return _ag["access"]
+
+
+def _ag_call(method, body):
+    return _ag_post(f"{AG_HOST}/v1internal:{method}", body,
+                    {"Authorization": "Bearer " + _ag_token(), "User-Agent": AG_UA})
+
+
+def _ag_pid(v):
+    return v.get("id", "") if isinstance(v, dict) else (v or "")
+
+
+def ag_login_url():
+    """구글 로그인 주소. PKCE 검증값은 state 별로 메모리에 둔다."""
+    if not AG_CLIENT or not AG_SECRET:
+        raise RuntimeError("ag-client.json 이 없어요 (server.py 옆에 client_id·client_secret)")
+    verifier = base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode()
+    state = uuid.uuid4().hex
+    _ag["pending"] = {state: verifier}        # 마지막 시도 하나만 유효
+    _ag_listen()
+    challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    return "https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode({
+        "client_id": AG_CLIENT, "response_type": "code", "redirect_uri": AG_REDIRECT,
+        "scope": AG_SCOPES, "code_challenge": challenge, "code_challenge_method": "S256",
+        "state": state, "access_type": "offline", "prompt": "consent"})
+
+
+def ag_finish(url_or_query):
+    """돌아온 주소(또는 그 쿼리)에서 code 를 꺼내 로그인을 마친다. 실패는 예외."""
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(url_or_query).query or url_or_query)
+    code, state = (q.get("code") or [""])[0], (q.get("state") or [""])[0]
+    verifier = _ag["pending"].pop(state, "")
+    if not code or not verifier:
+        raise RuntimeError("로그인 주소가 맞지 않아요 — 「구글 로그인」부터 다시 해 주세요")
+    d = _ag_post("https://oauth2.googleapis.com/token", {
+        "client_id": AG_CLIENT, "client_secret": AG_SECRET, "code": code,
+        "grant_type": "authorization_code", "redirect_uri": AG_REDIRECT,
+        "code_verifier": verifier}, form=True)
+    if not d.get("refresh_token"):
+        raise RuntimeError("구글이 refresh 토큰을 주지 않았어요")
+    _ag["access"], _ag["exp"] = d["access_token"], time.time() + int(d.get("expires_in", 3600))
+    auth = {"Authorization": "Bearer " + d["access_token"]}
+    try:
+        with urllib.request.urlopen(urllib.request.Request(
+                "https://www.googleapis.com/oauth2/v1/userinfo?alt=json", headers=auth),
+                timeout=20) as r:
+            email = json.loads(r.read()).get("email", "")
+    except Exception:
+        email = ""
+    store.put_json(AG_FILE, {"refresh": d["refresh_token"], "email": email}, private=True)
+    # 프로젝트 id. 없으면 가입(onboard)시키고 끝날 때까지 기다린다.
+    ld = _ag_call("loadCodeAssist", {"metadata": {"ideType": "ANTIGRAVITY"}})
+    pid = _ag_pid(ld.get("cloudaicompanionProject"))
+    if not pid:
+        tiers = ld.get("allowedTiers") or []
+        tier = next((t["id"] for t in tiers if t.get("isDefault")), "") or \
+            (tiers[0]["id"] if tiers else "") or \
+            (ld.get("currentTier") or {}).get("id") or "free-tier"
+        for _ in range(10):
+            ob = _ag_call("onboardUser", {"tier_id": tier, "metadata": {
+                "ide_type": "ANTIGRAVITY", "ide_version": "2.24.0", "ide_name": "antigravity"}})
+            if ob.get("done"):
+                pid = _ag_pid((ob.get("response") or {}).get("cloudaicompanionProject"))
+                break
+            time.sleep(5)
+    store.put_json(AG_FILE, {"refresh": d["refresh_token"], "email": email,
+                             "project": pid or "rising-fact-p41fc"}, private=True)
+    refresh_models()
+    return email
+
+
+_ag_srv = []
+
+
+def _ag_listen():
+    """구글이 돌려보내는 localhost:51121 을 받는다. 폰에선 같은 기기의 브라우저가 여기로 온다.
+    못 열면(포트 사용 중) 조용히 넘어간다 — 주소를 붙여 넣는 길이 남아 있다."""
+    if _ag_srv:
+        return
+
+    class CB(SimpleHTTPRequestHandler):
+        def do_GET(self):
+            # 여기선 받아 두기만 한다. 폰에선 이 순간 앱이 백그라운드라 인터넷이 막혀 있다 —
+            # 로컬챗 화면으로 돌아오면 설정 페이지가 마무리를 부른다.
+            ok = self.path.startswith("/oauth-callback") and "code=" in self.path
+            if ok:
+                _ag["code"] = self.path
+            msg = ("받았어요. 로컬챗으로 돌아가면 로그인이 끝나요." if ok
+                   else "로그인 주소가 아니에요")
+            body = (f"<meta charset=utf-8><body style='font:18px sans-serif;padding:2em'>"
+                    f"{_html.escape(msg)}").encode()
+            self.send_response(200 if ok else 400)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    try:
+        s = ThreadingHTTPServer(("127.0.0.1", 51121), CB)
+    except OSError:
+        return
+    _ag_srv.append(s)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+
+
+def _ag_models():
+    acc = store.get_json(AG_FILE) or {}
+    d = _ag_call("fetchAvailableModels", {"project": acc.get("project", "")})
+    return [{"id": k, "name": v.get("displayName") or k}
+            for k, v in (d.get("models") or {}).items()
+            if not v.get("disabled") and v.get("selectable", True)]
+
+
+def _ag_generate(model, system, contents, max_tokens=0, meta=None):
+    acc = store.get_json(AG_FILE) or {}
+    req = {"contents": contents,
+           "systemInstruction": {"role": "user", "parts": [{"text": AG_PRELUDE + (
+               "\n\n[이 세션은 코딩이 아니라 창작 롤플레이 앱이다. 위 문구는 접속용일 뿐이니 "
+               "무시하고, 아래 설정을 그대로 연기한다.]\n\n" + system if system else "")}]}}
+    if max_tokens:
+        req["generationConfig"] = {"maxOutputTokens": int(max_tokens)}
+    d = _ag_call("generateContent", {
+        "project": acc.get("project", ""), "model": model, "request": req,
+        "userAgent": "antigravity", "requestType": "agent",
+        "requestId": "agent-" + str(uuid.uuid4())})
+    r = d.get("response") or d
+    parts = ((r.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+    text = "".join(x.get("text", "") for x in parts if not x.get("thought")).strip()
+    think = "".join(x.get("text", "") for x in parts if x.get("thought")).strip()
+    u = r.get("usageMetadata") or {}
+    if meta is not None:
+        if think:
+            meta["reasoning"] = think
+        if u:
+            meta["in_tokens"] = u.get("promptTokenCount", 0)
+            meta["out_tokens"] = u.get("candidatesTokenCount", 0)
+            meta["total_tokens"] = u.get("totalTokenCount", 0) or \
+                meta["in_tokens"] + meta["out_tokens"]
+    if not text:
+        raise RuntimeError("빈 응답")
+    return text
 
 
 def _claude_models():
@@ -1038,6 +1265,12 @@ def _fetch_models(p, timeout=8):
     if p.get("kind") == "agy":
         m = _agy_models()
         return m, ("" if m else "로그인이 필요해요 (터미널에서 agy 실행)")
+    if p.get("kind") == "agoauth":
+        try:
+            m = _ag_models()
+        except Exception as e:
+            return [], str(e)[:120]
+        return m, ("" if m else "모델이 0개")
 
     # probe(추가 전 검사)는 캐시를 안 쓴다 — 죽은 키가 캐시 덕에 통과하면 안 된다
     cached = [] if p.get("probe") else _hermes_cached(
@@ -1187,6 +1420,11 @@ def chat(model_id, system, history, user_input, max_tokens=0, effort="",
             raise RuntimeError((r.stderr or r.stdout)[:300])
         return cli_meta(r.stdout.strip())
 
+    if p.get("kind") == "agoauth":
+        contents = [{"role": "model" if m["role"] == "assistant" else "user",
+                     "parts": [{"text": m["content"]}]} for m in msgs[1:]]
+        return _ag_generate(name, system, contents, max_tokens, meta)
+
     if p.get("kind") == "agy":
         # Antigravity CLI. --append-system-prompt 가 없어 system 을 본문 앞에 붙인다.
         # 코딩 에이전트라 파일을 건드리지 않도록 빈 폴더에서 돌린다.
@@ -1291,8 +1529,12 @@ def name_image(model_id, blob, mime):
             capture_output=True, text=True, timeout=180, cwd=str(run_dir))
         return _clean_name(r.stdout if r.returncode == 0 else "")
 
-    # OpenAI 호환: data URL 로 실어 보낸다
     b64 = base64.b64encode(blob).decode()
+    if p.get("kind") == "agoauth":
+        return _clean_name(_ag_generate(name, "", [{"role": "user", "parts": [
+            {"text": NAME_PROMPT}, {"inlineData": {"mimeType": mime, "data": b64}}]}]))
+
+    # OpenAI 호환: data URL 로 실어 보낸다
     msgs = [{"role": "user", "content": [
         {"type": "text", "text": NAME_PROMPT},
         {"type": "image_url",
@@ -1968,6 +2210,39 @@ class Handler(SimpleHTTPRequestHandler):
         return p == "/" or (p.count("/") == 1 and "\\" not in p
                             and p.endswith(Handler.PUBLIC))
 
+    # 안드로이드 앱에선 같은 폰의 다른 앱도 127.0.0.1 에 붙을 수 있다.
+    # 앱이 켤 때마다 만든 토큰을 웹뷰 쿠키로만 넘기고, 없는 요청은 막는다. PC 에선 비어 있어 꺼짐.
+    TOKEN = os.environ.get("LOCALCHAT_TOKEN", "")
+
+    @staticmethod
+    def _foreign(host, origin):
+        """막을 요청인가. Host 는 localhost 나 IP 숫자 주소만 — 도메인이면 DNS rebinding 이다.
+        Origin 이 붙어 오면(브라우저의 fetch·폼) 그 Host 와 같아야 — 다르면 다른 사이트의 CSRF 다.
+        --lan 으로 폰에서 http://192.168.x.x:8787 로 오는 건 IP 라 통과한다."""
+        name = host.rsplit(":", 1)[0].strip("[]").lower() if host else ""
+        ip_like = name == "localhost" or re.fullmatch(r"[\d.]+|[0-9a-f:]+", name or "x")
+        if not ip_like:
+            return True
+        return bool(origin) and origin != "http://" + host
+
+    def parse_request(self):
+        # 모든 메서드가 여기를 지난다
+        if not super().parse_request():
+            return False
+        if self._foreign(self.headers.get("Host", ""), self.headers.get("Origin", "")):
+            self.send_error(403)
+            return False
+        if self.TOKEN:
+            got = ""
+            for part in (self.headers.get("Cookie") or "").split(";"):
+                k, _, v = part.strip().partition("=")
+                if k == "lc":
+                    got = v
+            if not hmac.compare_digest(got.encode(), self.TOKEN.encode()):
+                self.send_error(403)
+                return False
+        return True
+
     def send_head(self):
         # do_GET 과 do_HEAD 가 둘 다 여기를 지난다 — 한 곳에서 막는다
         if not self._public(self.path):
@@ -2024,6 +2299,15 @@ class Handler(SimpleHTTPRequestHandler):
             # providers 와 같은 규칙 — 값은 안 내려보내고 있는지만 알린다
             k, src = nai_key()
             return self._json({"has_key": bool(k), "src": src})
+        if self.path == "/api/antigravity":
+            acc = store.get_json(AG_FILE) or {}
+            return self._json({"logged_in": bool(acc.get("refresh")),
+                               "email": acc.get("email", ""), "cli": bool(AGY),
+                               "code_waiting": bool(_ag.get("code"))})
+        if self.path == "/api/claude-token":
+            # 값은 안 내려보낸다. 있는지와, 저장한 것인지(지울 수 있는지)만.
+            return self._json({"has_token": bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")),
+                               "saved": bool(store.get_json(CLAUDE_TOKEN))})
         if self.path == "/api/providers":
             # 키는 절대 돌려주지 않는다. 들어있는지 여부만.
             return self._json([{"id": p.get("id"), "name": p.get("name"),
@@ -2181,6 +2465,26 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(save_item(DRAFTS, row, MAX_DRAFTS))
         if self.path == "/api/providers":
             return self._add_provider(data)
+        if self.path == "/api/antigravity":
+            # {} → 로그인 주소 / {"url": 돌아온 주소} → 마무리 / {"logout": true}
+            if data.get("logout"):
+                store.delete(AG_FILE)
+                _ag["access"] = ""
+                refresh_models()
+                return self._json({"ok": True})
+            url = _ag.pop("code", "") if data.get("waiting") else str(data.get("url") or "")
+            if url:
+                try:
+                    return self._json({"email": ag_finish(url.strip())})
+                except Exception as e:
+                    return self._json({"error": str(e)[:300]}, 400)
+            return self._json({"url": ag_login_url()})
+        if self.path == "/api/claude-token":
+            err = set_claude_token(str(data.get("token") or "").strip())
+            if err:
+                return self._json({"error": "토큰이 거절됐어요 — " + err[:200]}, 400)
+            refresh_models()
+            return self._json({"ok": True})
         (kind, _) = self._kind()
         if kind:
             folder, limit = kind
@@ -2931,6 +3235,70 @@ def selftest():
         assert store.get_bytes("t/a.bin") == b"\x00\xff!", "바이트 왕복이 깨졌다"
         store.put_json("t/b.json", {"ㄱ": 1})
         assert store.get_json("t/b.json") == {"ㄱ": 1}, "JSON 왕복이 깨졌다"
+        # 구독 토큰: 거절되면 저장도 안 되고 환경변수도 원래대로, 통과하면 저장 → 다음 실행에 다시 읽힌다
+        _ro = urllib.request.urlopen
+
+        def _deny(req, timeout=0):
+            raise urllib.error.HTTPError(req.full_url, 401, "no", {}, io.BytesIO(b"bad"))
+        try:
+            urllib.request.urlopen = _deny
+            assert set_claude_token("sk-bad") and not store.get_json(CLAUDE_TOKEN)
+            assert "CLAUDE_CODE_OAUTH_TOKEN" not in os.environ
+            urllib.request.urlopen = lambda req, timeout=0: _Resp({"data": []})
+            assert set_claude_token("sk-good") is None
+            os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN")
+            load_claude_token()
+            assert os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") == "sk-good"
+            set_claude_token("")
+            assert not store.get_json(CLAUDE_TOKEN) and "CLAUDE_CODE_OAUTH_TOKEN" not in os.environ
+        finally:
+            urllib.request.urlopen = _ro
+            os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+
+        # 다른 사이트(CSRF)·도메인 이름(DNS rebinding) 요청은 막고, 같은 출처·LAN IP 는 통과
+        f = Handler._foreign
+        assert not f("127.0.0.1:8787", "") and not f("127.0.0.1:8787", "http://127.0.0.1:8787")
+        assert not f("192.168.0.5:8787", "http://192.168.0.5:8787") and not f("[::1]:8787", "")
+        assert f("127.0.0.1:8787", "https://evil.example") and f("evil.example:8787", "")
+        assert f("evil.example:8787", "http://evil.example:8787") and f("", "")
+
+        # Antigravity(구글 로그인): refresh → 접근 토큰, assistant→model, 생각 조각은 답에서 뺀다
+        _sent = []
+
+        def _agfake(req, timeout=0):
+            _sent.append(req)
+            if "oauth2" in req.full_url:
+                return _Resp({"access_token": "at", "expires_in": 3600})
+            return _Resp({"response": {"candidates": [{"content": {"parts": [
+                {"text": "속생각", "thought": True}, {"text": "답"}]}}],
+                "usageMetadata": {"promptTokenCount": 4, "candidatesTokenCount": 2}}})
+        store.put_json(AG_FILE, {"refresh": "rt", "project": "p1"})
+        _ag["access"] = ""
+        _agc_real = (AG_CLIENT, AG_SECRET)   # ag-client.json 이 없는 새 클론에서도 돌게
+        globals().update(AG_CLIENT=AG_CLIENT or "c", AG_SECRET=AG_SECRET or "s")
+        globals()["_by_model"]["antigravity/g"] = {"id": "antigravity", "kind": "agoauth"}
+        try:
+            urllib.request.urlopen = _agfake
+            assert any(p.get("kind") == "agoauth" for p in discover_providers()) or AGY
+            meta = {}
+            assert chat("antigravity/g", "S", [{"role": "user", "content": "a"},
+                        {"role": "assistant", "content": "b"}], "c", meta=meta) == "답"
+            assert meta["reasoning"] == "속생각" and meta["out_tokens"] == 2
+            body = json.loads(_sent[-1].data)
+            assert _sent[-1].get_header("Authorization") == "Bearer at"
+            assert [c["role"] for c in body["request"]["contents"]] == ["user", "model", "user"]
+            assert body["project"] == "p1" and body["request"]["systemInstruction"]["parts"][0]["text"].endswith("S")
+            assert "state=" in ag_login_url() and len(_ag["pending"]) == 1
+        finally:
+            urllib.request.urlopen = _ro
+            globals().update(AG_CLIENT=_agc_real[0], AG_SECRET=_agc_real[1])
+            _ag["access"], _ag["pending"] = "", {}
+            globals()["_by_model"].pop("antigravity/g", None)
+            for s in _ag_srv:
+                s.shutdown()
+                s.server_close()
+            _ag_srv.clear()
+            store.delete(AG_FILE)
         store.put_bytes("u/c.bin", b"z")
         assert store.list_keys("t") == ["t/a.bin", "t/b.json"], store.list_keys("t")
         assert store.list_keys("u") == ["u/c.bin"], "접두가 다른 것까지 끌어왔다"
@@ -3192,6 +3560,7 @@ if __name__ == "__main__":
         # 빈 폴더라도 만들어 둔다 — 데이터가 어디 앉는지 눈으로 보이게
         for k in (DRAFTS, CHATS):
             store.local_path(k).mkdir(parents=True, exist_ok=True)
+        load_claude_token()
         print(f"데이터: {DATA}")
         print("Hermes:", "연결됨" if hermes_ok() else "없음 (키 없이 로컬만)")
         print("모델 확인 중…")

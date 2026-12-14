@@ -158,6 +158,32 @@ renamed into place, so a crash mid-save leaves the previous file intact.
 
 `data/` is gitignored. Do not commit it — `providers.json` holds plaintext keys.
 
+## Android app
+
+`android/` wraps the same server in an APK: Chaquopy runs `server.py` (Python
+3.13) inside the app and a WebView opens it. Data lives in the app's private
+storage. The app sets a fresh random `lc` cookie each launch and passes it in
+`LOCALCHAT_TOKEN`; the server then refuses requests without it, so other apps
+on the phone can't reach the keys. Google search falls back to Wikipedia, and
+blob downloads (chat export, image save) don't work in the WebView yet.
+
+Settings also offer two subscription logins with no CLI: a pasted
+`claude setup-token` token, and an unofficial Antigravity Google login (Google
+may restrict accounts that use third-party clients). The Antigravity login needs
+the Antigravity app's OAuth client values in `ag-client.json` next to
+`server.py` — `{"client_id": "...", "client_secret": "..."}`. The file is
+gitignored; the APK build copies it in when present. Without it, everything
+else works and the Antigravity button reports the missing file.
+
+The Android Gradle plugin refuses non-ASCII paths, so build through an ASCII
+junction (needs JDK 17, the Android SDK, Gradle 8.13, and Python 3.13 on PATH):
+
+```
+mklink /J E:\android-dev\lc D:\코딩\local-chat
+cd E:\android-dev\lc\android && gradle assembleDebug
+adb install -r app\build\outputs\apk\debug\app-debug.apk
+```
+
 ## Tests
 
 ```

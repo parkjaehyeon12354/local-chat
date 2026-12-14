@@ -1,0 +1,50 @@
+plugins {
+    id 'com.android.application'
+    id 'com.chaquo.python'
+}
+
+// 서버와 페이지를 그대로 APK 에 싣는다. data/ (API 키·채팅) 와 azure/ 는 절대 넣지 않는다.
+def pySrc = layout.buildDirectory.dir('python-src')
+def copyServer = tasks.register('copyServer', Sync) {
+    from(rootProject.file('..')) {
+        // ag-client.json: Antigravity 구글 클라이언트 값. git 엔 없고 PC 에만 있다 (없으면 그 로그인만 꺼짐)
+        include 'server.py', '*.html', '*.js', '*.css', 'ag-client.json'
+        exclude 'test_*'
+    }
+    into pySrc
+}
+
+android {
+    namespace 'io.github.parkjaehyeon12354.localchat'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'io.github.parkjaehyeon12354.localchat'
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName '1.0.0'
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version = '3.13'
+    }
+    sourceSets {
+        getByName('main') {
+            srcDir(pySrc.get().asFile.path)
+        }
+    }
+}
+
+// Chaquopy 가 파이썬 소스를 모으기 전에 복사가 끝나 있어야 한다
+tasks.configureEach { t ->
+    if (t.name.startsWith('merge') && t.name.contains('PythonSources')) t.dependsOn(copyServer)
+}

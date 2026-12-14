@@ -2,3 +2,6 @@
 data/
 __pycache__/
 *.pyc
+
+# Antigravity 구글 클라이언트 값 (README 「Android app」 참고)
+ag-client.json

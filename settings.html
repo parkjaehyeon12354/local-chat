@@ -58,10 +58,11 @@ select:focus{border-color:#4a4a4a;}
 .btn.danger:hover{background:#241413;}
 .row-btn{display:flex;gap:8px;flex-wrap:wrap;align-items:center;}
 .form{display:flex;flex-direction:column;gap:8px;margin-top:12px;}
-.form input{background:#1a1a1a;border:1px solid #2a2a2a;border-radius:8px;
+.form input,.row-btn input{background:#1a1a1a;border:1px solid #2a2a2a;border-radius:8px;
   color:#e8e8e8;padding:10px 12px;font-size:13px;outline:none;font-family:inherit;}
-.form input:focus{border-color:#4a4a4a;}
-.form input::placeholder{color:#5a5a5a;}
+.form input:focus,.row-btn input:focus{border-color:#4a4a4a;}
+.form input::placeholder,.row-btn input::placeholder{color:#8a8a8a;}
+[hidden]{display:none !important;}
 .fld{display:flex;flex-direction:column;gap:4px;}
 .form input.bad{border-color:#f5442e;}
 .err{color:#ff5a44;font-size:12px;min-height:0;display:none;}
@@ -171,6 +172,34 @@ select:focus{border-color:#4a4a4a;}
   </div>
 
   <div class="card">
+    <h2>Claude 구독</h2>
+    <div class="desc">Claude Code CLI 가 없는 곳(폰 등)에서 구독으로 쓰려면, PC 에서 <code>claude setup-token</code> 으로 받은 토큰(1년짜리)을 넣으세요.
+      저장 전에 실제로 확인하고, 이 페이지로 다시 내려오지 않습니다.</div>
+    <div class="row-btn">
+      <input id="ct" type="password" placeholder="sk-ant-oat01-…" autocomplete="off" spellcheck="false" style="flex:1;min-width:220px">
+      <button class="btn" id="ct-save">확인하고 저장</button>
+      <button class="btn" id="ct-del" hidden>지우기</button>
+    </div>
+    <span class="msg" id="ct-msg"></span>
+  </div>
+
+  <div class="card">
+    <h2>Antigravity 구독</h2>
+    <div class="desc"><b>비공식입니다.</b> Antigravity 앱인 척 구글에 접속해요. 구글이 제3자 클라이언트를 쓰는 계정을
+      제한·정지할 수 있으니 감수할 계정으로만 쓰세요. 로그인 후 브라우저가 「연결할 수 없음」을 띄우면,
+      그 주소창의 주소를 통째로 복사해 아래에 붙여 넣으세요.</div>
+    <div class="row-btn">
+      <button class="btn" id="ag-login">구글 로그인</button>
+      <button class="btn" id="ag-out" hidden>로그아웃</button>
+      <span class="msg" id="ag-msg"></span>
+    </div>
+    <div class="row-btn" id="ag-paste" hidden>
+      <input id="ag-url" placeholder="http://localhost:51121/oauth-callback?…" autocomplete="off" spellcheck="false" style="flex:1;min-width:220px">
+      <button class="btn" id="ag-done">로그인 마치기</button>
+    </div>
+  </div>
+
+  <div class="card">
     <h2>API 직접 추가</h2>
     <div class="desc">OpenAI 호환 주소면 뭐든 됩니다(<code>/v1</code>까지). 저장 전에 실제로 모델 목록을 불러와 확인합니다.
       키는 <code>data/providers.json</code>에 평문으로 저장되고 이 페이지로 다시 내려오지 않습니다.</div>
@@ -254,7 +283,7 @@ async function load(){
   // 기본 모델 — 저장값이 카탈로그에 없으면 첫 모델로 떨어진다
   const saved = localStorage.getItem(KEY);
   // 모델 창과 같은 출처 구분 — optgroup 은 브라우저가 알아서 머리글로 그린다
-  const GROUPS = [['cli','구독 (CLI)'],['hermes','Hermes 자동'],['manual','직접 추가한 API'],['local','로컬']];
+  const GROUPS = [['cli','구독 (CLI)'],['oauth','구독 (토큰)'],['hermes','Hermes 자동'],['manual','직접 추가한 API'],['local','로컬']];
   const opts = GROUPS.map(([src, label]) => {
     const items = providers.filter(p => (p.src || 'hermes') === src);
     if (!items.length) return '';
@@ -410,6 +439,76 @@ $('p-add').onclick = async () => {
   $('p-name').value = ''; $('p-url').value = ''; $('p-key').value = '';
   await load();
 };
+
+async function claudeToken(tok){
+  const msg = $('ct-msg');
+  if (tok !== undefined){
+    $('ct-save').disabled = true;
+    msg.className = 'msg'; msg.textContent = tok ? '토큰을 확인하는 중…' : '';
+    let d = {}, ok = false;
+    try{
+      const r = await fetch('/api/claude-token', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: tok }) });
+      d = await r.json(); ok = r.ok;
+    }catch(e){ d = { error: '서버에 닿지 못했어요' }; }
+    $('ct-save').disabled = false;
+    if (!ok){ msg.className = 'msg'; msg.textContent = d.error || '저장하지 못했어요'; return; }
+    $('ct').value = '';
+    msg.className = 'msg ok'; msg.textContent = tok ? '저장했어요 — 모델 창의 「구독 (토큰)」에 나와요' : '지웠어요';
+    await load();
+  }
+  try{
+    const s = await (await fetch('/api/claude-token')).json();
+    $('ct').placeholder = s.has_token ? '저장된 토큰이 있어요 (바꾸려면 새로 넣기)' : 'sk-ant-oat01-…';
+    $('ct-del').hidden = !s.saved;
+  }catch(e){}
+}
+$('ct-save').onclick = () => { const t = $('ct').value.trim(); if (t) claudeToken(t); };
+$('ct-del').onclick = () => { if (confirm('저장한 Claude 구독 토큰을 지울까요?')) claudeToken(''); };
+claudeToken();
+
+async function agState(){
+  try{
+    const s = await (await fetch('/api/antigravity')).json();
+    $('ag-out').hidden = !s.logged_in;
+    $('ag-login').textContent = s.logged_in ? '다른 계정으로' : '구글 로그인';
+    $('ag-msg').className = 'msg' + (s.logged_in ? ' ok' : '');
+    $('ag-msg').textContent = s.cli ? 'PC 의 agy CLI 가 있어 그쪽을 씁니다'
+      : s.logged_in ? '로그인됨' + (s.email ? ' — ' + s.email : '') : '';
+    if (s.logged_in) $('ag-paste').hidden = true;
+    if (s.code_waiting && !document.hidden) return agFinish({ waiting: true });
+    return s.logged_in;
+  }catch(e){ return false; }
+}
+async function agPost(body){
+  const r = await fetch('/api/antigravity', { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error || '실패했어요');
+  return d;
+}
+$('ag-login').onclick = async () => {
+  try{
+    const { url } = await agPost({});
+    $('ag-paste').hidden = false;
+    $('ag-msg').className = 'msg'; $('ag-msg').textContent = '브라우저에서 로그인한 뒤 돌아오세요';
+    window.open(url, '_blank') || (location.href = url);
+  }catch(e){ $('ag-msg').textContent = e.message; }
+};
+// 브라우저가 받아 둔 코드({waiting}) 또는 붙여 넣은 주소({url})로 로그인을 마친다
+async function agFinish(body){
+  $('ag-msg').className = 'msg'; $('ag-msg').textContent = '로그인을 마치는 중…';
+  try{ await agPost(body); $('ag-url').value = ''; await agState(); await load(); return true; }
+  catch(e){ $('ag-msg').textContent = e.message; return false; }
+}
+$('ag-done').onclick = () => { const url = $('ag-url').value.trim(); if (url) agFinish({ url }); };
+$('ag-out').onclick = async () => {
+  if (!confirm('Antigravity 에서 로그아웃할까요?')) return;
+  await agPost({ logout: true }); await agState(); await load();
+};
+// 브라우저에서 로그인하고 돌아오면(localhost 로 바로 들어온 경우) 상태를 다시 본다
+document.addEventListener('visibilitychange', () => { if (!document.hidden) agState(); });
+agState();
 
 async function counts(){
   const get = async u => { try{ const r = await fetch(u); return r.ok ? (await r.json()).length : 0; }catch(e){ return 0; } };
