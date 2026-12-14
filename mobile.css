@@ -11,7 +11,14 @@ button:focus-visible,[role=button]:focus-visible,a:focus-visible{outline:2px sol
  * ★600px 을 경계로 삼는다. 폰 세로(390~430)와 작은 태블릿 세로가 여기 들어오고,
  *   가로로 눕힌 폰(844)은 PC 배치를 그대로 쓴다 — 그 폭이면 사이드바가 들어간다.
  */
+/* 넓은 화면에서 채팅 목록 접기 (단추는 mobile.js 가 #sbar 맨 앞에 붙인다) */
+#sideFold{flex:none;width:34px;height:34px;margin-right:10px;border:1px solid #2c2c2c;border-radius:10px;
+  background:#171717;color:#bbb;font-size:16px;cursor:pointer;display:flex;align-items:center;justify-content:center;}
+#sideFold:hover{color:#fff;border-color:#3a3a3a;}
+@media (min-width: 601px){ body.side-off #side{display:none;} }
+
 @media (max-width: 600px) {
+#sideFold { display: none; }
 
 /* ── 공통: 손가락에 맞춘 크기 ───────────────────────────── */
 /* 44px 이 애플·구글이 같이 말하는 최소선이다. 19px 짜리 링크는 못 누른다. */

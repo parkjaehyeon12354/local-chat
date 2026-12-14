@@ -35,4 +35,25 @@
   addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
   // 화면을 넓히면(가로로 눕히면) 서랍 상태를 걷는다
   addEventListener('resize', function () { if (innerWidth > 600) close(); });
+
+  // 넓은 화면: 목록을 접었다 펴는 단추. 접은 상태는 기억한다 (좁은 화면에선 CSS 가 숨긴다)
+  var sbar = document.getElementById('sbar');
+  if (!sbar) return;
+  var fold = document.createElement('button');
+  fold.id = 'sideFold';
+  fold.type = 'button';
+  function paint() {
+    var off = document.body.classList.contains('side-off');
+    fold.textContent = off ? '»' : '«';
+    fold.setAttribute('aria-label', off ? '채팅 목록 펴기' : '채팅 목록 접기');
+    fold.title = fold.getAttribute('aria-label');
+  }
+  if (localStorage.getItem('sideOff') === '1') document.body.classList.add('side-off');
+  paint();
+  fold.addEventListener('click', function () {
+    var off = document.body.classList.toggle('side-off');
+    localStorage.setItem('sideOff', off ? '1' : '0');
+    paint();
+  });
+  sbar.insertBefore(fold, sbar.firstChild);
 })();
