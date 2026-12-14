@@ -1329,23 +1329,33 @@ function appendLine(box, line){
     last = mo.index + mo[0].length;
     const off = imgOff || (currentStory && currentStory.imgOn === false);
     const n = mo[1] ? parseInt(mo[1], 10) : 0;
-    const got = off ? null : n ? imgSrc(n) : { src: mo[3], label: mo[2] };
+    const got = off ? null : n ? imgSrc(n) : mdImg(mo[3], mo[2]);
     if (off){
       // 껐으면 옛 대화의 토큰도 조용히 감춘다. 원문은 그대로 남아 다시 켜면 돌아온다
     } else if (got){
       const im = document.createElement('img');
       im.className = 'msg-img'; im.src = got.src; im.alt = got.label;
-      im.title = got.label; im.loading = 'lazy';
+      im.title = got.label; im.loading = 'lazy'; im.referrerPolicy = 'no-referrer';
       im.onerror = () => { im.replaceWith(missingImg((n ? '이미지 ' + n : '그림') + ' 못 불러옴')); };
       box.appendChild(im);
     } else {
       // 조용히 지우지 않는다 — 등록을 빠뜨린 걸 알아야 고친다
-      box.appendChild(missingImg('이미지 ' + n + ' 없음'));
+      box.appendChild(missingImg(n ? '이미지 ' + n + ' 없음'
+        : '스토리에 없는 주소라 안 불러옴: ' + (hostOf(mo[3]) || mo[3])));
     }
     wrote = true;
   }
   flush(line.slice(last).trim());
   return wrote;
+}
+// 모델이 쓴 그림 주소는 스토리(프롬프트·이미지 목록)에 나오는 호스트일 때만 불러온다.
+// 아무 주소나 불러오면, 주입된 지시로 대화 내용을 주소에 실어 밖으로 보낼 수 있다.
+function hostOf(u){ try { return new URL(u).hostname.toLowerCase(); } catch (e) { return ''; } }
+function mdImg(url, label){
+  const h = hostOf(url);
+  const story = JSON.stringify(currentStory || {});
+  const hosts = new Set((story.match(/https?:\/\/[^\s"'\\)<>]+/g) || []).map(hostOf));
+  return h && hosts.has(h) ? { src: url, label: label } : null;
 }
 function missingImg(text){
   const d = document.createElement('div');
